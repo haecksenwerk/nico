@@ -19,9 +19,9 @@ import androidx.navigation.toRoute
 import com.haecksenwerk.nico.browser.BrowserViewModel
 import com.haecksenwerk.nico.camera.CameraUiState
 import com.haecksenwerk.nico.domain.CameraControlMode
-import com.haecksenwerk.nico.ui.BrowserScreen
-import com.haecksenwerk.nico.ui.CameraScreen
-import com.haecksenwerk.nico.ui.DetailScreen
+import com.haecksenwerk.nico.ui.screens.BrowserScreen
+import com.haecksenwerk.nico.ui.screens.CameraScreen
+import com.haecksenwerk.nico.ui.screens.DetailScreen
 import com.haecksenwerk.nico.ui.components.AppBottomBar
 import com.haecksenwerk.nico.ui.screens.appinfo.AppInfoScreen
 import com.haecksenwerk.nico.ui.screens.appinfo.LegalInfoScreen

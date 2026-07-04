@@ -1,19 +1,15 @@
-package com.haecksenwerk.nico.ui
+package com.haecksenwerk.nico.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,15 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,19 +36,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ImageBitmap
@@ -66,47 +55,36 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.haecksenwerk.nico.camera.CameraUiState
 import com.haecksenwerk.nico.camera.ConnectionState
-import com.haecksenwerk.nico.camera.EditableProperty
-import com.haecksenwerk.nico.camera.FocusState
 import com.haecksenwerk.nico.camera.FocusPeaking
 import com.haecksenwerk.nico.domain.CameraControlMode
 import com.haecksenwerk.nico.domain.PeakingColor
-import com.haecksenwerk.nico.ptp.PtpConstants
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import com.haecksenwerk.nico.ui.components.EditableTile
+import com.haecksenwerk.nico.ui.components.FocusButton
+import com.haecksenwerk.nico.ui.components.MF_SENS_LEVELS
+import com.haecksenwerk.nico.ui.components.MfDirectionIndicator
+import com.haecksenwerk.nico.ui.components.MfSensButton
+import com.haecksenwerk.nico.ui.components.MfWheel
+import com.haecksenwerk.nico.ui.components.ShutterButton
+import com.haecksenwerk.nico.ui.components.TileGap
+import com.haecksenwerk.nico.ui.components.TileRow
+import com.haecksenwerk.nico.ui.theme.AccentYellow
+import com.haecksenwerk.nico.ui.theme.ColorGreen
+import com.haecksenwerk.nico.ui.theme.ColorRed
 
-// ── Palette (semantic / accent — same on dark and light) ─────────────────────
-// Surface and text colours are resolved from MaterialTheme.colorScheme at each
-// call site so they adapt automatically to dark/light and the user's chosen theme.
-
-private val AccentYellow  = Color(0xFFFFCC00)
-private val ColorGreen    = Color(0xFF4CAF50)
-private val ColorRed      = Color(0xFFEF5350)
-private val PastelRed     = Color(0xFFEF9A9A)
-private val PastelGreen   = Color(0xFFA5D6A7)
+// Accent palette lives in ui/theme/Color.kt; surface and text colours are resolved from
+// MaterialTheme.colorScheme at each call site so they adapt to dark/light and the theme.
 
 private val RELEASE_DELAYS = listOf(0, 2, 5, 10)
-
-// MF focus sensitivity = drive steps per wheel notch, ordered Low → Medium → High.
-// Matches the values persisted in NicoSettings.mfStepWidth.
-private val MF_SENS_LEVELS = listOf(60, 300, 1200)
 
 // Shown as a transient bottom banner when a focus control is tapped while disabled by MF mode.
 private const val MF_FOCUS_HINT = "Set the camera to an AF mode to use autofocus and focus control"
@@ -511,178 +489,6 @@ private fun SettingsPanel(
     }
 }
 
-@Composable
-private fun TileRow(content: @Composable () -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        content()
-    }
-}
-
-@Composable
-private fun TileGap() {
-    Spacer(Modifier.width(8.dp))
-}
-
-// ── Generic editable tile ─────────────────────────────────────────────────────
-
-@Composable
-private fun EditableTile(
-    label: String,
-    value: String,
-    editProp: EditableProperty,
-    onPropertySelected: (propCode: Int, index: Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-
-    var inEditMode by remember { mutableStateOf(false) }
-    var pendingIndex by remember { mutableIntStateOf(0) }
-
-    val displayValue = if (inEditMode && editProp.displayValues.isNotEmpty())
-        editProp.displayValues.getOrElse(pendingIndex) { value }
-    else value
-
-    // Picker: 5 visible slots at 44 dp each; gesture step is 20 dp per index for
-    // comfortable reach without needing a full-screen swipe.
-    val slotDp = 44.dp
-    val dragStepDp = 20.dp
-    val pickerOffsetPx = with(density) { (slotDp * 5 + 8.dp).roundToPx() }
-
-    Box(modifier = modifier.aspectRatio(3f / 2f)) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (inEditMode) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 6.dp, vertical = 4.dp)
-                .pointerInput(editProp.displayValues, editProp.currentIndex) {
-                    if (editProp.displayValues.isEmpty()) return@pointerInput
-                    val stepPx = dragStepDp.toPx()
-                    val startIndex = editProp.currentIndex
-
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        inEditMode = true
-                        pendingIndex = startIndex
-
-                        var prevPos = down.position
-                        val startX = down.position.x
-                        var cumulativeY = 0f
-                        var cancelled = false
-
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val ch = event.changes.find { it.id == down.id } ?: break
-                                if (!ch.pressed) break
-
-                                cumulativeY += ch.position.y - prevPos.y
-                                prevPos = ch.position
-                                ch.consume()
-
-                                if (abs(ch.position.x - startX) > size.width.toFloat()) {
-                                    cancelled = true
-                                    break
-                                }
-
-                                // Drag down → higher index (larger f-number / slower shutter …)
-                                val indexDelta = (cumulativeY / stepPx).roundToInt()
-                                pendingIndex = (startIndex + indexDelta)
-                                    .coerceIn(0, editProp.displayValues.lastIndex)
-                            }
-                        } finally {
-                            if (!cancelled && pendingIndex != startIndex) {
-                                onPropertySelected(editProp.propCode, pendingIndex)
-                            }
-                            inEditMode = false
-                            pendingIndex = startIndex
-                        }
-                    }
-                },
-        ) {
-            Text(
-                text = label,
-                color = if (inEditMode) AccentYellow else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = displayValue,
-                color = if (inEditMode) AccentYellow else MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Light,
-                textAlign = TextAlign.Center,
-            )
-        }
-
-        if (inEditMode && editProp.displayValues.isNotEmpty()) {
-            Popup(
-                alignment = Alignment.TopCenter,
-                offset = IntOffset(0, -pickerOffsetPx),
-                properties = PopupProperties(clippingEnabled = false),
-            ) {
-                PickerWheel(labels = editProp.displayValues, selectedIndex = pendingIndex)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PickerWheel(labels: List<String>, selectedIndex: Int) {
-    val slotH = 44.dp
-
-    val pickerBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val pickerSelection = MaterialTheme.colorScheme.surfaceVariant
-    Box(
-        modifier = Modifier
-            .width(130.dp)
-            .height(slotH * 5)
-            .clip(RoundedCornerShape(12.dp))
-            .background(pickerBg),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .height(slotH)
-                .background(pickerSelection),
-        )
-
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            for (relIdx in -2..2) {
-                val absIdx = selectedIndex + relIdx
-                val dist = abs(relIdx)
-                val itemAlpha = when (dist) { 0 -> 1f; 1 -> 0.55f; else -> 0.2f }
-                val textSize = when (dist) { 0 -> 17.sp; 1 -> 13.sp; else -> 11.sp }
-                val textColor = if (dist == 0) AccentYellow else MaterialTheme.colorScheme.onSurface
-
-                Box(
-                    modifier = Modifier.height(slotH).fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = labels.getOrElse(absIdx) { "" },
-                        color = textColor,
-                        fontSize = textSize,
-                        fontWeight = if (dist == 0) FontWeight.Medium else FontWeight.Light,
-                        modifier = Modifier.alpha(itemAlpha),
-                    )
-                }
-            }
-        }
-    }
-}
-
 // ── Release delay selector ────────────────────────────────────────────────────
 
 @Composable
@@ -995,338 +801,4 @@ private fun IdlePanel(uiState: CameraUiState, modifier: Modifier = Modifier) {
     }
 }
 
-// ── Focus button ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun FocusButton(
-    enabled: Boolean,
-    focusState: FocusState,
-    onClick: () -> Unit,
-) {
-    val color = if (focusState == FocusState.FOCUSED) PastelGreen else PastelRed
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(60.dp),
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = color,
-            contentColor = Color(0xFF111111),
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ),
-        contentPadding = PaddingValues(0.dp),
-        elevation = null,
-    ) {
-        when (focusState) {
-            FocusState.FOCUSING -> CircularProgressIndicator(
-                color = Color(0xFF111111),
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-            )
-            else -> Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF111111).copy(alpha = if (enabled) 0.2f else 0f)),
-            )
-        }
-    }
-}
-
-// ── MF focus-travel direction indicator ──────────────────────────────────────
-// Circular control mirroring the sensitivity button on the other side of the wheel
-// (diameter = wheel height). While the wheel is turned it animates a flow of
-// chevrons: dial right (+1 = FAR) flows upward, dial left (-1 = NEAR) flows
-// downward. Idle shows a dim centre dot.
-@Composable
-private fun MfDirectionIndicator(
-    enabled: Boolean,
-    direction: Int,
-    stepWidth: Int,
-) {
-    val active = enabled && direction != 0
-    val inactive = MaterialTheme.colorScheme.onSurfaceVariant
-
-    // Higher sensitivity drives focus faster per tick → chevrons flow faster. Milliseconds
-    // for one chevron to advance by one spacing.
-    val index = MF_SENS_LEVELS.indices.minByOrNull { abs(MF_SENS_LEVELS[it] - stepWidth) } ?: 1
-    val periodMs = when (index) {
-        0 -> 1500f      // Low
-        1 -> 500f       // Medium
-        else -> 160f    // High
-    }
-
-    // Drive the flow off the frame clock so the period unambiguously controls the speed
-    // (and it freezes the instant the wheel goes idle).
-    var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(active, periodMs) {
-        if (!active) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            phase = (phase + (now - last) / 1_000_000f / periodMs) % 1f
-            last = now
-        }
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .background(
-                if (enabled) MaterialTheme.colorScheme.surfaceContainerHigh
-                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f)
-            ),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            if (!active) {
-                // Idle: a small dim dot signalling "no focus movement".
-                drawCircle(
-                    color = inactive.copy(alpha = if (enabled) 0.3f else 0.15f),
-                    radius = 2.5.dp.toPx(),
-                    center = Offset(cx, size.height / 2f),
-                )
-                return@Canvas
-            }
-
-            // dial right (FAR) → chevrons point up and flow up; dial left (NEAR) → down.
-            val tipSign = if (direction > 0) -1f else 1f  // vertical offset of the chevron tip
-            val hw = 6.5.dp.toPx()                        // chevron half-width
-            val hh = 4.5.dp.toPx()                        // chevron half-height
-            val stroke = 2.dp.toPx()
-            val spacing = size.height / 4f                // a few chevrons so the flow is trackable
-            val travel = phase * spacing * tipSign        // flows in the pointing direction
-
-            // Conveyor of chevrons flowing vertically through the circle. Stay bright
-            // across the middle and only fade in a small margin at the edges, so the eye
-            // can track individual chevrons and read the flow speed.
-            for (i in -1..5) {
-                val y = i * spacing + travel
-                val t = y / size.height
-                if (t < 0f || t > 1f) continue
-                val edge = 0.16f
-                val alpha = when {
-                    t < edge -> t / edge
-                    t > 1f - edge -> (1f - t) / edge
-                    else -> 1f
-                }
-                val tipY = y + tipSign * hh
-                val baseY = y - tipSign * hh
-                drawLine(AccentYellow.copy(alpha = alpha), Offset(cx - hw, baseY), Offset(cx, tipY), stroke, StrokeCap.Round)
-                drawLine(AccentYellow.copy(alpha = alpha), Offset(cx, tipY), Offset(cx + hw, baseY), stroke, StrokeCap.Round)
-            }
-        }
-    }
-}
-
-// ── MF sensitivity button ─────────────────────────────────────────────────────
-// Circular control next to the MF wheel (diameter = wheel height).  Ascending bars
-// show the current level (Low/Med/High); tapping cycles to the next.
-
-@Composable
-private fun MfSensButton(
-    enabled: Boolean,
-    stepWidth: Int,
-    onSelect: (Int) -> Unit,
-) {
-    // Nearest match so a legacy persisted step width still maps to a sensible level.
-    val index = MF_SENS_LEVELS.indices.minByOrNull { abs(MF_SENS_LEVELS[it] - stepWidth) } ?: 1
-    val level = index + 1                       // 1 (Low) … 3 (High)
-    val inactive = MaterialTheme.colorScheme.onSurfaceVariant
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .background(
-                if (enabled) MaterialTheme.colorScheme.surfaceContainerHigh
-                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f)
-            )
-            .then(
-                if (enabled)
-                    Modifier.clickable { onSelect(MF_SENS_LEVELS[(index + 1) % MF_SENS_LEVELS.size]) }
-                else Modifier
-            ),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            listOf(8.dp, 13.dp, 18.dp).forEachIndexed { i, barHeight ->
-                Box(
-                    modifier = Modifier
-                        .width(5.dp)
-                        .height(barHeight)
-                        .clip(RoundedCornerShape(1.5.dp))
-                        .background(
-                            if (i < level && enabled) AccentYellow
-                            else inactive.copy(alpha = if (enabled) 0.3f else 0.15f)
-                        ),
-                )
-            }
-        }
-    }
-}
-
-// ── MF focus wheel ────────────────────────────────────────────────────────────
-
-@Composable
-private fun MfWheel(
-    enabled: Boolean,
-    onDrive: (direction: Int) -> Unit,
-    onDirectionChange: (Int) -> Unit = {},
-    nearLimit: Boolean = false,
-    farLimit: Boolean = false,
-    onDisabledTouch: () -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val haptic = LocalHapticFeedback.current
-    var cumulativeDrag by remember { mutableFloatStateOf(0f) }
-    var visualOffset by remember { mutableFloatStateOf(0f) }
-    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val tickSpacingDp = 20.dp
-    // Read live inside the long-running gesture handler without restarting it.
-    val nearLimitState = rememberUpdatedState(nearLimit)
-    val farLimitState = rememberUpdatedState(farLimit)
-
-    Box(
-        modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                if (enabled) MaterialTheme.colorScheme.surfaceContainerHigh
-                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f)
-            )
-            .pointerInput(enabled) {
-                if (!enabled) {
-                    // Disabled (camera in MF): report the touch so the caller can flash the hint.
-                    detectTapGestures(onPress = { onDisabledTouch() })
-                    return@pointerInput
-                }
-                val thresholdPx = tickSpacingDp.toPx()
-                detectHorizontalDragGestures(
-                    onDragEnd = { cumulativeDrag = 0f; onDirectionChange(0) },
-                    onDragCancel = { cumulativeDrag = 0f; onDirectionChange(0) },
-                ) { change, dragAmount ->
-                    change.consume()
-                    // At the near/far focus limit the wheel refuses to scroll further
-                    // that way, so the ticks visibly stop turning. (drag+ = FAR, drag- = NEAR)
-                    if ((dragAmount > 0f && farLimitState.value) || (dragAmount < 0f && nearLimitState.value)) {
-                        cumulativeDrag = 0f
-                        onDirectionChange(0)
-                        return@detectHorizontalDragGestures
-                    }
-                    // Live focus-travel direction for the indicator: +1 FAR, -1 NEAR.
-                    if (dragAmount != 0f) onDirectionChange(if (dragAmount > 0f) 1 else -1)
-                    visualOffset += dragAmount
-                    cumulativeDrag += dragAmount
-                    while (cumulativeDrag >= thresholdPx) {
-                        cumulativeDrag -= thresholdPx
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDrive(PtpConstants.MF_DIRECTION_FAR)
-                    }
-                    while (cumulativeDrag <= -thresholdPx) {
-                        cumulativeDrag += thresholdPx
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDrive(PtpConstants.MF_DIRECTION_NEAR)
-                    }
-                }
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val tickSpacingPx = tickSpacingDp.toPx()
-            val majorSpacingPx = tickSpacingPx * 4f
-
-            val minorOffset = ((visualOffset % tickSpacingPx) + tickSpacingPx) % tickSpacingPx
-            val majorOffset = ((visualOffset % majorSpacingPx) + majorSpacingPx) % majorSpacingPx
-
-            var x = minorOffset - tickSpacingPx
-            while (x <= size.width + tickSpacingPx) {
-                drawLine(
-                    color = tickColor.copy(alpha = if (enabled) 0.28f else 0.12f),
-                    start = Offset(x, size.height * 0.32f),
-                    end   = Offset(x, size.height * 0.68f),
-                    strokeWidth = 1f,
-                )
-                x += tickSpacingPx
-            }
-
-            x = majorOffset - majorSpacingPx
-            while (x <= size.width + majorSpacingPx) {
-                drawLine(
-                    color = tickColor.copy(alpha = if (enabled) 0.6f else 0.25f),
-                    start = Offset(x, size.height * 0.15f),
-                    end   = Offset(x, size.height * 0.85f),
-                    strokeWidth = 1.5f,
-                )
-                x += majorSpacingPx
-            }
-
-            // Fixed centre notch
-            drawLine(
-                color = AccentYellow.copy(alpha = if (enabled) 1f else 0.4f),
-                start = Offset(size.width / 2f, 0f),
-                end   = Offset(size.width / 2f, size.height),
-                strokeWidth = 2f,
-            )
-        }
-    }
-}
-
-// ── Shutter button ────────────────────────────────────────────────────────────
-
-@Composable
-private fun ShutterButton(
-    enabled: Boolean,
-    capturing: Boolean,
-    countdown: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.size(80.dp),
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = AccentYellow,
-            contentColor = Color(0xFF111111),
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ),
-        contentPadding = PaddingValues(0.dp),
-        elevation = null,
-    ) {
-        when {
-            countdown > 0 -> {
-                Text(
-                    text = "$countdown",
-                    color = Color(0xFF111111),
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            capturing -> {
-                CircularProgressIndicator(
-                    color = Color(0xFF111111),
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.dp,
-                )
-            }
-            else -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (enabled) Color(0xFF111111).copy(alpha = 0.2f)
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                        ),
-                )
-            }
-        }
-    }
-}
 

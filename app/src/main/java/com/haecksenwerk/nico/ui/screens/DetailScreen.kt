@@ -1,4 +1,4 @@
-package com.haecksenwerk.nico.ui
+package com.haecksenwerk.nico.ui.screens
 
 import android.content.Intent
 import android.graphics.BitmapFactory

@@ -1,4 +1,4 @@
-package com.haecksenwerk.nico.ui
+package com.haecksenwerk.nico.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
