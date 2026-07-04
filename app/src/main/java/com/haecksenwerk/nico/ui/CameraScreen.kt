@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -211,16 +213,37 @@ fun CameraScreen(
                     enabled = uiState.connectionState == ConnectionState.READY,
                 )
             } else {
+                // -1 = driving NEAR, +1 = driving FAR, 0 = wheel idle. Driven live by MfWheel.
+                var focusDriveDirection by remember { mutableIntStateOf(0) }
+                // Drag gestures only fire while the finger moves, so bump a tick on every
+                // move and clear the direction once movement pauses — otherwise the arrows
+                // keep flowing while the finger merely rests on the dial.
+                var moveTick by remember { mutableIntStateOf(0) }
+                LaunchedEffect(moveTick) {
+                    if (focusDriveDirection != 0) {
+                        delay(120)
+                        focusDriveDirection = 0
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    // Balances the sensitivity button on the right so the wheel stays centred.
-                    Spacer(Modifier.width(52.dp))
+                    // Mirrors the sensitivity button on the right so the wheel stays centred,
+                    // and animates the focus-travel direction while the wheel is operated.
+                    MfDirectionIndicator(
+                        enabled = afControlsEnabled,
+                        direction = focusDriveDirection,
+                        stepWidth = mfSensitivity,
+                    )
                     MfWheel(
                         enabled = afControlsEnabled,
                         onDrive = onMfDrive,
+                        onDirectionChange = { dir ->
+                            focusDriveDirection = dir
+                            if (dir != 0) moveTick++   // resets the idle timer above
+                        },
                         nearLimit = uiState.mfNearLimit,
                         farLimit = uiState.mfFarLimit,
                         onDisabledTouch = { if (mfHintApplicable) flashMfHint() },
@@ -1010,6 +1033,94 @@ private fun FocusButton(
     }
 }
 
+// ── MF focus-travel direction indicator ──────────────────────────────────────
+// Circular control mirroring the sensitivity button on the other side of the wheel
+// (diameter = wheel height). While the wheel is turned it animates a flow of
+// chevrons: dial right (+1 = FAR) flows upward, dial left (-1 = NEAR) flows
+// downward. Idle shows a dim centre dot.
+@Composable
+private fun MfDirectionIndicator(
+    enabled: Boolean,
+    direction: Int,
+    stepWidth: Int,
+) {
+    val active = enabled && direction != 0
+    val inactive = MaterialTheme.colorScheme.onSurfaceVariant
+
+    // Higher sensitivity drives focus faster per tick → chevrons flow faster. Milliseconds
+    // for one chevron to advance by one spacing.
+    val index = MF_SENS_LEVELS.indices.minByOrNull { abs(MF_SENS_LEVELS[it] - stepWidth) } ?: 1
+    val periodMs = when (index) {
+        0 -> 1500f      // Low
+        1 -> 500f       // Medium
+        else -> 160f    // High
+    }
+
+    // Drive the flow off the frame clock so the period unambiguously controls the speed
+    // (and it freezes the instant the wheel goes idle).
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(active, periodMs) {
+        if (!active) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            phase = (phase + (now - last) / 1_000_000f / periodMs) % 1f
+            last = now
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(52.dp)
+            .clip(CircleShape)
+            .background(
+                if (enabled) MaterialTheme.colorScheme.surfaceContainerHigh
+                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f)
+            ),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            if (!active) {
+                // Idle: a small dim dot signalling "no focus movement".
+                drawCircle(
+                    color = inactive.copy(alpha = if (enabled) 0.3f else 0.15f),
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(cx, size.height / 2f),
+                )
+                return@Canvas
+            }
+
+            // dial right (FAR) → chevrons point up and flow up; dial left (NEAR) → down.
+            val tipSign = if (direction > 0) -1f else 1f  // vertical offset of the chevron tip
+            val hw = 6.5.dp.toPx()                        // chevron half-width
+            val hh = 4.5.dp.toPx()                        // chevron half-height
+            val stroke = 2.dp.toPx()
+            val spacing = size.height / 4f                // a few chevrons so the flow is trackable
+            val travel = phase * spacing * tipSign        // flows in the pointing direction
+
+            // Conveyor of chevrons flowing vertically through the circle. Stay bright
+            // across the middle and only fade in a small margin at the edges, so the eye
+            // can track individual chevrons and read the flow speed.
+            for (i in -1..5) {
+                val y = i * spacing + travel
+                val t = y / size.height
+                if (t < 0f || t > 1f) continue
+                val edge = 0.16f
+                val alpha = when {
+                    t < edge -> t / edge
+                    t > 1f - edge -> (1f - t) / edge
+                    else -> 1f
+                }
+                val tipY = y + tipSign * hh
+                val baseY = y - tipSign * hh
+                drawLine(AccentYellow.copy(alpha = alpha), Offset(cx - hw, baseY), Offset(cx, tipY), stroke, StrokeCap.Round)
+                drawLine(AccentYellow.copy(alpha = alpha), Offset(cx, tipY), Offset(cx + hw, baseY), stroke, StrokeCap.Round)
+            }
+        }
+    }
+}
+
 // ── MF sensitivity button ─────────────────────────────────────────────────────
 // Circular control next to the MF wheel (diameter = wheel height).  Ascending bars
 // show the current level (Low/Med/High); tapping cycles to the next.
@@ -1066,6 +1177,7 @@ private fun MfSensButton(
 private fun MfWheel(
     enabled: Boolean,
     onDrive: (direction: Int) -> Unit,
+    onDirectionChange: (Int) -> Unit = {},
     nearLimit: Boolean = false,
     farLimit: Boolean = false,
     onDisabledTouch: () -> Unit = {},
@@ -1096,16 +1208,19 @@ private fun MfWheel(
                 }
                 val thresholdPx = tickSpacingDp.toPx()
                 detectHorizontalDragGestures(
-                    onDragEnd = { cumulativeDrag = 0f },
-                    onDragCancel = { cumulativeDrag = 0f },
+                    onDragEnd = { cumulativeDrag = 0f; onDirectionChange(0) },
+                    onDragCancel = { cumulativeDrag = 0f; onDirectionChange(0) },
                 ) { change, dragAmount ->
                     change.consume()
                     // At the near/far focus limit the wheel refuses to scroll further
                     // that way, so the ticks visibly stop turning. (drag+ = FAR, drag- = NEAR)
                     if ((dragAmount > 0f && farLimitState.value) || (dragAmount < 0f && nearLimitState.value)) {
                         cumulativeDrag = 0f
+                        onDirectionChange(0)
                         return@detectHorizontalDragGestures
                     }
+                    // Live focus-travel direction for the indicator: +1 FAR, -1 NEAR.
+                    if (dragAmount != 0f) onDirectionChange(if (dragAmount > 0f) 1 else -1)
                     visualOffset += dragAmount
                     cumulativeDrag += dragAmount
                     while (cumulativeDrag >= thresholdPx) {
