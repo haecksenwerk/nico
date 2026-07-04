@@ -35,6 +35,7 @@ import com.haecksenwerk.nico.domain.PeakingColor
 import com.haecksenwerk.nico.domain.PeakingSensitivity
 import com.haecksenwerk.nico.domain.ThemeColor
 import com.haecksenwerk.nico.domain.ThemeMode
+import com.haecksenwerk.nico.settings.SettingsViewModel
 import com.haecksenwerk.nico.ui.theme.CUSTOM_SWATCH_COLORS
 import com.haecksenwerk.nico.ui.theme.isEffectiveDarkTheme
 

@@ -27,7 +27,7 @@ import com.haecksenwerk.nico.camera.CameraRepository
 import com.haecksenwerk.nico.camera.CameraViewModel
 import com.haecksenwerk.nico.ptp.PtpConstants
 import com.haecksenwerk.nico.ui.navigation.AppNavHost
-import com.haecksenwerk.nico.ui.screens.settings.SettingsViewModel
+import com.haecksenwerk.nico.settings.SettingsViewModel
 import com.haecksenwerk.nico.ui.theme.NicoTheme
 
 class MainActivity : ComponentActivity() {

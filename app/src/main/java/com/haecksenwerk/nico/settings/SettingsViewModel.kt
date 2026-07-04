@@ -1,4 +1,4 @@
-package com.haecksenwerk.nico.ui.screens.settings
+package com.haecksenwerk.nico.settings
 
 import android.content.Context
 import androidx.lifecycle.ViewModel

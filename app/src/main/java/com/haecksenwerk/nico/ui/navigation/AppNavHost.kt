@@ -27,7 +27,7 @@ import com.haecksenwerk.nico.ui.screens.appinfo.AppInfoScreen
 import com.haecksenwerk.nico.ui.screens.appinfo.LegalInfoScreen
 import com.haecksenwerk.nico.ui.screens.appinfo.LicensesScreen
 import com.haecksenwerk.nico.ui.screens.settings.SettingsScreen
-import com.haecksenwerk.nico.ui.screens.settings.SettingsViewModel
+import com.haecksenwerk.nico.settings.SettingsViewModel
 
 @Composable
 fun AppNavHost(
