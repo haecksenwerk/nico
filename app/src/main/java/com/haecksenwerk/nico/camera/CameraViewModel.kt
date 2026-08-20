@@ -70,6 +70,7 @@ data class CameraUiState(
     val shutterEdit:  EditableProperty = EditableProperty(),
     val evCompEdit:   EditableProperty = EditableProperty(),
     val meteringEdit: EditableProperty = EditableProperty(),
+    val debugInfo:    CameraDebugInfo = CameraDebugInfo(),
 )
 
 class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
@@ -90,6 +91,13 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
         val peaking: Boolean,
         val nearLimit: Boolean,
         val farLimit: Boolean,
+    )
+
+    private data class CoreBits(
+        val state: ConnectionState,
+        val props: CameraProperties,
+        val error: String?,
+        val debug: CameraDebugInfo,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -122,15 +130,19 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val uiState: StateFlow<CameraUiState> = combine(
-        combine(repository.state, repository.properties, repository.error) { a, b, c -> Triple(a, b, c) },
+        combine(repository.state, repository.properties, repository.error, repository.debugInfo) { a, b, c, d ->
+            CoreBits(a, b, c, d)
+        },
         combine(repository.cameraName, _releaseDelay, _captureCountdown) { n, d, e -> Triple(n, d, e) },
         repository.propEnums,
         repository.liveViewActive,
         combine(_focusState, _focusPeaking, _mfNearLimit, _mfFarLimit) { f, p, nl, fl ->
             MfFocusBits(f, p, nl, fl)
         },
-    ) { tripA, tripB, propEnums, lvActive, mfBits ->
-        val (state, props, error) = tripA
+    ) { core, tripB, propEnums, lvActive, mfBits ->
+        val state = core.state
+        val props = core.props
+        val error = core.error
         val (name, delay, countdown) = tripB
         val focusState = mfBits.focusState
         val peaking = mfBits.peaking
@@ -166,6 +178,7 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
             shutterEdit  = EditableProperty(PtpConstants.PROP_NIKON_EXPOSURE_TIME),
             evCompEdit   = EditableProperty(PtpConstants.PROP_EXPOSURE_BIAS),
             meteringEdit = buildEditable(PtpConstants.PROP_EXPOSURE_METERING_MODE, props.meteringMode.toLong(),         propEnums) { formatMetering(it.toInt()) },
+            debugInfo = core.debug,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CameraUiState())
 

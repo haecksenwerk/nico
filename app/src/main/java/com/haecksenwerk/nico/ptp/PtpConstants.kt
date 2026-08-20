@@ -30,6 +30,15 @@ object PtpConstants {
     // Nikon vendor extension codes
     const val OP_NIKON_GET_EVENT = 0x90C7   // data-in: packed event list
     const val OP_NIKON_DEVICE_READY = 0x90C8
+    // InitiateCaptureRecInMedia — the capture opcode libgphoto2 uses for all modern
+    // Nikon bodies that advertise it (camera_capture, library.c:5806). Newer Z bodies
+    // advertise the generic InitiateCapture (0x100E) but frequently no-op it, so we
+    // prefer this when supported.  2 params: [af flag, target]; see nikonCapture().
+    const val OP_NIKON_INITIATE_CAPTURE_RECINMEDIA = 0x9207
+    // ChangeCameraMode (a.k.a. SetControlMode) — puts the body into remote-control mode.
+    // libgphoto2 sends param 1 before live view/capture on bodies that advertise it
+    // (library.c:3766/4214/6281) and param 0 to release it.  Failure is non-fatal.
+    const val OP_NIKON_CHANGE_CAMERA_MODE = 0x90C2
     const val OP_NIKON_AF_DRIVE = 0x90C1        // PTP_OC_NIKON_AfDrive — no params, no data
     const val OP_NIKON_CHANGE_AF_AREA = 0x9205  // 2 params: x, y in LiveView pixel coords; LiveView must be active
     const val OP_NIKON_AF_DRIVE_CANCEL = 0x9206 // PTP_OC_NIKON_AfDriveCancel — abort in-progress AF search
@@ -47,8 +56,15 @@ object PtpConstants {
 
     // Response codes
     const val RC_OK = 0x2001
+    const val RC_PARAMETER_NOT_SUPPORTED = 0x2006
     const val RC_DEVICE_BUSY = 0x2019
     const val RC_SESSION_ALREADY_OPEN = 0x201E
+
+    // Returned by InitiateCaptureRecInMedia (0x9207) when the camera is not yet ready to
+    // capture (e.g. AF requested while still settling); libgphoto2 retries on this.
+    const val RC_NIKON_INVALID_STATUS = 0xA004
+    // Change Camera Mode Failed — libgphoto2 treats this as non-fatal (library.c:3768).
+    const val RC_NIKON_CHANGE_CAMERA_MODE_FAILED = 0xA003
 
     // Nikon-specific DeviceReady (0x90C8) return codes, per libgphoto2 nikon_wait_busy():
     // 0xA200 = camera is doing a bulb exposure → keep polling (same as DeviceBusy)

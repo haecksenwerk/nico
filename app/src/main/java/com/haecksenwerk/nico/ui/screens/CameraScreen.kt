@@ -16,16 +16,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -60,10 +65,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.haecksenwerk.nico.camera.CameraDebugInfo
 import com.haecksenwerk.nico.camera.CameraUiState
 import com.haecksenwerk.nico.camera.ConnectionState
 import com.haecksenwerk.nico.camera.FocusPeaking
@@ -138,6 +147,7 @@ fun CameraScreen(
     // any currently showing one so the message restarts rather than queueing.
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showDebug by remember { mutableStateOf(false) }
     val flashMfHint = {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -156,6 +166,7 @@ fun CameraScreen(
             StatusBar(
                 state = uiState.connectionState,
                 battery = uiState.batteryLevel,
+                onDebugClick = { showDebug = true },
             )
 
             Spacer(Modifier.height(36.dp))
@@ -290,6 +301,14 @@ fun CameraScreen(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+
+        if (showDebug) {
+            DebugOverlay(
+                info = uiState.debugInfo,
+                connectionState = uiState.connectionState,
+                onClose = { showDebug = false },
+            )
+        }
     }
 }
 
@@ -299,6 +318,7 @@ fun CameraScreen(
 private fun StatusBar(
     state: ConnectionState,
     battery: Int,
+    onDebugClick: () -> Unit,
 ) {
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val (label, dot) = when (state) {
@@ -342,14 +362,113 @@ private fun StatusBar(
             modifier = Modifier.align(Alignment.Center).padding(top = 2.dp),
         )
 
-        // Right: battery icon
-        if (state == ConnectionState.READY || state == ConnectionState.CAPTURING) {
-            BatteryIcon(
-                level = battery,
-                modifier = Modifier.align(Alignment.CenterEnd),
+        // Right: battery icon + debug toggle
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
+            if (state == ConnectionState.READY || state == ConnectionState.CAPTURING) {
+                BatteryIcon(level = battery)
+            }
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = "Debug info",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDebugClick),
             )
         }
     }
+}
+
+// ── Debug overlay ───────────────────────────────────────────────────────────────
+
+@Composable
+private fun DebugOverlay(
+    info: CameraDebugInfo,
+    connectionState: ConnectionState,
+    onClose: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val report = remember(info, connectionState) { buildDebugReport(info, connectionState) }
+
+    // Full-screen scrim; tap outside the card to dismiss.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xCC000000))
+            .clickable(onClick = onClose),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                // Swallow taps on the card so they don't dismiss via the scrim.
+                .clickable(enabled = false) {}
+                .padding(16.dp),
+        ) {
+            Text(
+                text = "DEBUG",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = report,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = 16.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(report)) }) {
+                    Text("Copy")
+                }
+                Spacer(Modifier.size(8.dp))
+                TextButton(onClick = onClose) {
+                    Text("Close")
+                }
+            }
+        }
+    }
+}
+
+private fun buildDebugReport(info: CameraDebugInfo, connectionState: ConnectionState): String {
+    val sb = StringBuilder()
+    sb.appendLine("NICO debug report")
+    sb.appendLine("State: $connectionState")
+    sb.appendLine("Camera: ${info.friendlyName.ifEmpty { "(unrecognised)" }}")
+    sb.appendLine("Model (raw PTP): ${info.modelRaw.ifEmpty { "—" }}")
+    sb.appendLine("Recognised model: ${if (info.recognized) "yes" else "no"}")
+    sb.appendLine("Capture path: ${if (info.supportsNikonCapture) "Nikon 0x9207" else "generic 0x100E"}")
+    sb.appendLine("Control mode (0x90C2): ${if (info.supportsControlMode) "supported" else "no"}")
+    sb.appendLine("Live view (0x9201): ${if (info.supportsLiveView) "supported" else "no"}")
+    sb.appendLine("Operations: ${info.operationsHex.ifEmpty { "—" }}")
+    sb.appendLine()
+    sb.appendLine("Log:")
+    if (info.log.isEmpty()) {
+        sb.appendLine("  (empty)")
+    } else {
+        info.log.forEach { sb.appendLine("  $it") }
+    }
+    return sb.toString().trimEnd()
 }
 
 @Composable

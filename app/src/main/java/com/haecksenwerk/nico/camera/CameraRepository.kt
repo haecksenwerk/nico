@@ -29,11 +29,30 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ConnectionState { IDLE, DETECTING, CONNECTING, USB_CONNECTED, READY, CAPTURING, ERROR }
 
+// Rolling on-screen debug log cap (most recent lines kept).
+private const val MAX_DEBUG_LINES = 80
+
 /** Outcome of a manual-focus drive: the lens moved, hit the near/far end, or didn't move. */
 enum class MfDriveResult { MOVED, LIMIT_REACHED, NO_MOVE }
 
 /** PTP data type and enumerated allowed values for a device property. */
 data class PropDescResult(val dataType: Int, val values: List<Long>)
+
+/**
+ * Snapshot of connection diagnostics surfaced in the on-screen debug panel so issues can
+ * be reported without adb/logcat.  [log] is a capped rolling buffer of timestamped events
+ * (PTP failures with response codes, capture/live-view outcomes).
+ */
+data class CameraDebugInfo(
+    val modelRaw: String = "",
+    val friendlyName: String = "",
+    val recognized: Boolean = false,
+    val supportsNikonCapture: Boolean = false,   // 0x9207 InitiateCaptureRecInMedia
+    val supportsControlMode: Boolean = false,    // 0x90C2 ChangeCameraMode
+    val supportsLiveView: Boolean = false,       // 0x9201 StartLiveView
+    val operationsHex: String = "",
+    val log: List<String> = emptyList(),
+)
 
 data class CameraProperties(
     val batteryLevel: Int = 0,
@@ -74,6 +93,9 @@ class CameraRepository(private val usbManager: UsbManager) {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    private val _debugInfo = MutableStateFlow(CameraDebugInfo())
+    val debugInfo: StateFlow<CameraDebugInfo> = _debugInfo.asStateFlow()
+
     private val _liveViewActive = MutableStateFlow(false)
     val liveViewActive: StateFlow<Boolean> = _liveViewActive.asStateFlow()
 
@@ -87,6 +109,12 @@ class CameraRepository(private val usbManager: UsbManager) {
 
     private var transport: PtpTransport? = null
     private var session: PtpSession? = null
+    // Operation codes advertised by the connected body's DeviceInfo. Drives
+    // capability-based branching (Nikon capture vs generic InitiateCapture, whether
+    // ChangeCameraMode is available), mirroring libgphoto2's ptp_operation_issupported.
+    @Volatile private var supportedOps: Set<Int> = emptySet()
+    // True once ChangeCameraMode(1) has put the body into remote-control mode.
+    @Volatile private var controlModeActive = false
     private var activationJob: Job? = null
     private var pollJob: Job? = null
     private var liveViewJob: Job? = null
@@ -149,6 +177,7 @@ class CameraRepository(private val usbManager: UsbManager) {
                 // USB chipset stays live for charging), so this is the reliable probe.
                 val cameraOn = ptpMutex.withLock { s.deviceReady() }
                 if (!cameraOn) {
+                    debugOnce("waiting: session open, DeviceReady(0x90C8) not OK — switch the camera on")
                     ptpMutex.withLock { try { s.closeSession() } catch (_: Exception) {} }
                     if (_state.value == ConnectionState.USB_CONNECTED) delay(2.seconds)
                     continue
@@ -157,19 +186,42 @@ class CameraRepository(private val usbManager: UsbManager) {
                 session = s
                 delay(400.milliseconds)
 
-                val (make, model) = ptpMutex.withLock { s.getDeviceMakeModel() }
-                // Use first word of manufacturer to avoid "NIKON CORPORATION Z fc";
-                // skip it entirely if the model already starts with it.
-                val makeWord = make.substringBefore(" ").trim()
-                _cameraName.value = if (model.startsWith(makeWord, ignoreCase = true) || makeWord.isEmpty())
-                    model else "$makeWord $model"
+                val info = ptpMutex.withLock { s.getDeviceInfoSummary() }
+                supportedOps = info.operations
+                controlModeActive = false
+
+                val model = info.model
+                val friendly = NikonModels.friendlyName(model)
+                _cameraName.value = friendly.ifEmpty {
+                    // Fallback for a body we could not name: raw model, else manufacturer.
+                    model.ifEmpty { info.manufacturer.substringBefore(" ").trim() }
+                }
+                val nikonCapture = supportsOp(PtpConstants.OP_NIKON_INITIATE_CAPTURE_RECINMEDIA)
+                val controlMode  = supportsOp(PtpConstants.OP_NIKON_CHANGE_CAMERA_MODE)
+                _debugInfo.value = _debugInfo.value.copy(
+                    modelRaw = model,
+                    friendlyName = friendly,
+                    recognized = NikonModels.isKnown(model),
+                    supportsNikonCapture = nikonCapture,
+                    supportsControlMode = controlMode,
+                    supportsLiveView = supportsOp(PtpConstants.OP_NIKON_START_LIVEVIEW),
+                    operationsHex = info.operations.sorted().joinToString(",") { "0x${it.toString(16)}" },
+                )
+                debug(
+                    "Connected '${info.manufacturer}' / '$model' → " +
+                        "${friendly.ifEmpty { "(unrecognised)" }} · " +
+                        "capture=${if (nikonCapture) "Nikon 0x9207" else "generic 0x100E"} · " +
+                        "controlMode=${if (controlMode) "yes" else "no"}",
+                )
                 _state.value = ConnectionState.READY
                 if (liveViewOnConnect) startLiveView()
                 refreshProperties()
                 fetchAllEnumValues()
                 startPolling()
                 return
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                debugOnce("connect attempt failed: ${e.message}")
                 session = null
                 if (_state.value == ConnectionState.USB_CONNECTED) delay(2.seconds)
             }
@@ -189,6 +241,10 @@ class CameraRepository(private val usbManager: UsbManager) {
             try { session?.closeSession() } catch (_: Exception) {}
         }
         cleanupTransport()
+        supportedOps = emptySet()
+        controlModeActive = false
+        lastDebugOnce = null
+        _debugInfo.value = CameraDebugInfo()
         _state.value = ConnectionState.IDLE
         _cameraName.value = ""
         _properties.value = CameraProperties()
@@ -301,16 +357,63 @@ class CameraRepository(private val usbManager: UsbManager) {
         val s = session ?: return
         _state.value = ConnectionState.CAPTURING
         try {
-            val resp = ptpMutex.withLock { s.initiateCapture() }
-            s.requireOk(resp, "InitiateCapture")
-            ptpMutex.withLock { s.drainInterruptEvent() }
+            if (supportsOp(PtpConstants.OP_NIKON_INITIATE_CAPTURE_RECINMEDIA)) {
+                nikonCapture(s)
+            } else {
+                // Fallback for bodies that do not advertise Nikon capture: generic
+                // InitiateCapture (0x100E) — NICO's original behaviour.
+                val resp = ptpMutex.withLock { s.initiateCapture() }
+                s.requireOk(resp, "InitiateCapture")
+                ptpMutex.withLock { s.drainInterruptEvent() }
+            }
         } catch (e: Exception) {
+            debug("capture failed: ${e.message}")
             _error.value = e.message
         } finally {
             if (_state.value == ConnectionState.CAPTURING) {
                 _state.value = ConnectionState.READY
             }
         }
+    }
+
+    /**
+     * Nikon capture via InitiateCaptureRecInMedia (0x9207) to the memory card, the
+     * path libgphoto2 uses for modern Nikon bodies (camera_nikon_capture).  Enters
+     * remote-control mode first, retries the trigger on DeviceBusy / InvalidStatus,
+     * then waits for the body to finish via NikonDeviceReady (0x90C8).
+     */
+    private suspend fun nikonCapture(s: PtpSession) {
+        ensureControlMode()
+        // In live view the AF has already run; forcing AF again can return InvalidStatus.
+        val af = !_liveViewActive.value
+
+        // Trigger, retrying only while the body reports it is still settling.
+        var triggered = false
+        var attempt = 0
+        while (attempt < 100 && !triggered) {
+            val code = ptpMutex.withLock { s.nikonCaptureRecInMedia(af = af, toCard = true).code }
+            when (code) {
+                PtpConstants.RC_OK -> triggered = true
+                PtpConstants.RC_DEVICE_BUSY,
+                PtpConstants.RC_NIKON_INVALID_STATUS -> delay(20.milliseconds)  // settling — retry
+                else -> {
+                    debug("NikonCapture(0x9207) → 0x${code.toString(16)}")
+                    throw PtpException("NikonCapture → 0x${code.toString(16)}")
+                }
+            }
+            attempt++
+        }
+        if (!triggered) throw PtpException("NikonCapture timed out (still busy)")
+
+        // Wait for the exposure to complete before returning to READY.
+        var attempts = 0
+        while (attempts < 50) {
+            if (try { ptpMutex.withLock { s.deviceReady() } } catch (_: Exception) { false }) break
+            delay(100.milliseconds)
+            attempts++
+        }
+        // Keep the interrupt endpoint clean (ObjectAdded etc.), as the generic path does.
+        try { ptpMutex.withLock { s.drainInterruptEvent() } } catch (_: Exception) {}
     }
 
     // ── Live view ─────────────────────────────────────────────────────────────
@@ -322,10 +425,12 @@ class CameraRepository(private val usbManager: UsbManager) {
     private suspend fun startLiveView() {
         val s = session ?: return
         _liveViewActive.value = true  // Update UI immediately so toggle shows ON + spinner
+        ensureControlMode()
         try {
             ptpMutex.withLock { s.startLiveView() }
         } catch (e: Exception) {
             _liveViewActive.value = false
+            debug("StartLiveView failed: ${e.message}")
             _error.value = "Live view: ${e.message}"
             return
         }
@@ -428,15 +533,15 @@ class CameraRepository(private val usbManager: UsbManager) {
         val s = session ?: return
         val last = _properties.value
 
-        val battery    = tryGet(last.batteryLevel)        { ptpMutex.withLock { s.decodeUint8(s.getDevicePropValue(PtpConstants.PROP_BATTERY_LEVEL)) } }
-        val mode       = tryGet(last.exposureProgramMode) { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_PROGRAM_MODE)) } }
-        val fNum       = tryGet(last.fNumber)             { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_F_NUMBER)) } }
-        val nikonExpTime = tryGet(last.nikonExposureTime) { ptpMutex.withLock { s.decodeUint32(s.getDevicePropValue(PtpConstants.PROP_NIKON_EXPOSURE_TIME)) } }
-        val iso        = tryGet(last.isoValue)            { ptpMutex.withLock { s.decodeUintFlex(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_INDEX)) } }
-        val bias       = tryGet(last.exposureBias)        { ptpMutex.withLock { s.decodeIntFlex(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_BIAS)) } }
-        val wb         = tryGet(last.whiteBalance)        { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_WHITE_BALANCE)) } }
-        val metering   = tryGet(last.meteringMode)        { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_METERING_MODE)) } }
-        val focusNikon = tryGet(last.focusModeNikon) {
+        val battery    = tryGetLogged("battery(0x5001)", last.batteryLevel)        { ptpMutex.withLock { s.decodeUint8(s.getDevicePropValue(PtpConstants.PROP_BATTERY_LEVEL)) } }
+        val mode       = tryGetLogged("mode(0x500e)", last.exposureProgramMode) { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_PROGRAM_MODE)) } }
+        val fNum       = tryGetLogged("fNumber(0x5007)", last.fNumber)             { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_F_NUMBER)) } }
+        val nikonExpTime = tryGetLogged("expTime(0xd100)", last.nikonExposureTime) { ptpMutex.withLock { s.decodeUint32(s.getDevicePropValue(PtpConstants.PROP_NIKON_EXPOSURE_TIME)) } }
+        val iso        = tryGetLogged("iso(0x500f)", last.isoValue)            { ptpMutex.withLock { s.decodeUintFlex(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_INDEX)) } }
+        val bias       = tryGetLogged("bias(0x5010)", last.exposureBias)        { ptpMutex.withLock { s.decodeIntFlex(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_BIAS)) } }
+        val wb         = tryGetLogged("wb(0x5005)", last.whiteBalance)        { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_WHITE_BALANCE)) } }
+        val metering   = tryGetLogged("metering(0x500b)", last.meteringMode)        { ptpMutex.withLock { s.decodeUint16(s.getDevicePropValue(PtpConstants.PROP_EXPOSURE_METERING_MODE)) } }
+        val focusNikon = tryGetLogged("focusMode(0xd061)", last.focusModeNikon) {
             withTimeoutOrNull(1.seconds) { ptpMutex.withLock { s.decodeUint8(s.getDevicePropValue(PtpConstants.PROP_NIKON_FOCUS_MODE)) } }
                 ?: last.focusModeNikon
         }
@@ -593,6 +698,65 @@ class CameraRepository(private val usbManager: UsbManager) {
 
     private suspend fun <T> tryGet(default: T, block: suspend () -> T): T =
         try { block() } catch (_: Exception) { default }
+
+    // Appends a timestamped line to the on-screen debug log (and logcat), so problems can
+    // be diagnosed and reported without adb.  The buffer is capped to the most recent lines.
+    private fun debug(line: String) {
+        android.util.Log.i("nico", line)
+        val stamped = "${debugTimestamp()} $line"
+        val cur = _debugInfo.value
+        _debugInfo.value = cur.copy(log = (cur.log + stamped).takeLast(MAX_DEBUG_LINES))
+    }
+
+    private fun debugTimestamp(): String =
+        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+
+    // Suppresses consecutive duplicates so a 2 s retry loop does not flood the log.
+    private var lastDebugOnce: String? = null
+    private fun debugOnce(line: String) {
+        if (line == lastDebugOnce) return
+        lastDebugOnce = line
+        debug(line)
+    }
+
+    // Logs the PTP response code (carried in the PtpException message) so blank
+    // properties on unfamiliar bodies can be diagnosed on screen instead of failing
+    // silently.  Behaviour is otherwise identical to tryGet.
+    private suspend fun <T> tryGetLogged(tag: String, default: T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            debug("read $tag failed: ${e.message}")
+            default
+        }
+
+    // Strict, like libgphoto2's ptp_operation_issupported: an op we did not positively
+    // see advertised is treated as unsupported, so an unknown/unparsed body falls back
+    // to the original generic-capture behaviour rather than the new Nikon path.
+    private fun supportsOp(op: Int): Boolean = op in supportedOps
+
+    /**
+     * Puts the body into Nikon remote-control mode (ChangeCameraMode 1) once per
+     * session, matching what libgphoto2 does before live view/capture on bodies that
+     * advertise 0x90C2.  Failure is non-fatal (libgphoto2 ignores it), so this only
+     * logs and never throws.
+     */
+    private suspend fun ensureControlMode() {
+        if (controlModeActive) return
+        if (!supportsOp(PtpConstants.OP_NIKON_CHANGE_CAMERA_MODE)) return
+        val s = session ?: return
+        val code = try {
+            ptpMutex.withLock { s.changeCameraMode(1) }
+        } catch (_: Exception) { -1 }
+        // Mark active regardless: a repeat call is pointless, and failure is non-fatal.
+        controlModeActive = true
+        if (code == PtpConstants.RC_OK) {
+            debug("ChangeCameraMode(1) OK")
+        } else {
+            debug("ChangeCameraMode(1) → 0x${code.toString(16)} (non-fatal)")
+        }
+    }
 
     private fun cleanupTransport() {
         try { transport?.close() } catch (_: Exception) {}

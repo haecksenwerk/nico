@@ -26,6 +26,12 @@ data class PtpDataResponse(
 
 class PtpException(message: String) : Exception(message)
 
+data class DeviceInfoSummary(
+    val manufacturer: String,
+    val model: String,
+    val operations: Set<Int>,   // OperationsSupported codes from DeviceInfo
+)
+
 // ── Session ───────────────────────────────────────────────────────────────────
 
 /**
@@ -270,35 +276,41 @@ class PtpSession(private val transport: PtpTransport) {
         sendCommandReadData(PtpConstants.OP_GET_DEVICE_INFO).payload
 
     /**
-     * Returns (manufacturer, model) from the DeviceInfo dataset, e.g. ("Nikon", "Z fc").
+     * Parsed subset of DeviceInfo: make (e.g. "Nikon"), model (e.g. "Z fc"), and the
+     * set of supported operation codes.  The operations set drives capability-based
+     * branching (Nikon capture vs generic InitiateCapture, whether ChangeCameraMode is
+     * available) — matching how libgphoto2 gates every vendor call on
+     * ptp_operation_issupported().
+     *
      * DeviceInfo layout (all little-endian):
      *   UINT16 StandardVersion
      *   UINT32 VendorExtensionID
      *   UINT16 VendorExtensionVersion
      *   PTPString VendorExtensionDesc
      *   UINT16 FunctionalMode
-     *   UINT16[] OperationsSupported / EventsSupported / DevicePropertiesSupported
+     *   UINT16[] OperationsSupported   ← captured
+     *   UINT16[] EventsSupported / DevicePropertiesSupported
      *   UINT16[] CaptureFormats / ImageFormats
      *   PTPString Manufacturer   ← first string extracted
      *   PTPString Model          ← second string extracted
      * PTPString = UINT8 numChars (incl. null) + numChars × UINT16 (UTF-16LE)
      */
-    suspend fun getDeviceMakeModel(): Pair<String, String> = try {
+    suspend fun getDeviceInfoSummary(): DeviceInfoSummary = try {
         val buf = ByteBuffer.wrap(getDeviceInfo()).order(ByteOrder.LITTLE_ENDIAN)
         buf.short                       // StandardVersion
         buf.int                         // VendorExtensionID
         buf.short                       // VendorExtensionVersion
         buf.skipPtpString()             // VendorExtensionDesc
         buf.short                       // FunctionalMode
-        buf.skipUint16Array()           // OperationsSupported
+        val operations = buf.readUint16Array()  // OperationsSupported
         buf.skipUint16Array()           // EventsSupported
         buf.skipUint16Array()           // DevicePropertiesSupported
         buf.skipUint16Array()           // CaptureFormats
         buf.skipUint16Array()           // ImageFormats
         val manufacturer = buf.readPtpString()
         val model        = buf.readPtpString()
-        manufacturer to model
-    } catch (_: Exception) { "" to "" }
+        DeviceInfoSummary(manufacturer, model, operations)
+    } catch (_: Exception) { DeviceInfoSummary("", "", emptySet()) }
 
     private fun ByteBuffer.skipPtpString() {
         val n = (get().toInt() and 0xFF)
@@ -308,6 +320,14 @@ class PtpSession(private val transport: PtpTransport) {
     private fun ByteBuffer.skipUint16Array() {
         val n = int
         if (n > 0) repeat(n) { short }
+    }
+
+    private fun ByteBuffer.readUint16Array(): Set<Int> {
+        val n = int
+        if (n <= 0) return emptySet()
+        val out = HashSet<Int>(n)
+        repeat(n) { if (remaining() >= 2) out += short.toInt() and 0xFFFF }
+        return out
     }
 
     private fun ByteBuffer.readPtpString(): String {
@@ -522,6 +542,45 @@ class PtpSession(private val transport: PtpTransport) {
     /** InitiateCapture: storage=0 (current), format=0 (default). */
     suspend fun initiateCapture(): PtpResponse =
         sendCommand(PtpConstants.OP_INITIATE_CAPTURE, listOf(0L, 0L))
+
+    /**
+     * ChangeCameraMode (0x90C2): mode 1 = enter remote-control mode, 0 = release it.
+     * libgphoto2 sends this before live view/capture on bodies that advertise the
+     * opcode and treats any failure as non-fatal (library.c:3766).  Returns the
+     * response code so the caller can log it; never throws on a PTP error response.
+     */
+    suspend fun changeCameraMode(mode: Int): Int = try {
+        sendCommand(PtpConstants.OP_NIKON_CHANGE_CAMERA_MODE, listOf(mode.toLong())).code
+    } catch (_: Exception) {
+        -1
+    }
+
+    /**
+     * Nikon capture (InitiateCaptureRecInMedia, 0x9207) — the capture path libgphoto2
+     * uses for modern Nikon bodies (camera_nikon_capture, library.c:4268).  Modern Z
+     * bodies advertise the generic InitiateCapture (0x100E) but frequently no-op it,
+     * so this is preferred whenever the body advertises 0x9207.
+     *
+     * Params: [af ? 0xFFFFFFFE : 0xFFFFFFFF, target]  (target: sdram=1, card=0).
+     * The D3x-style 1-argument form is used as a fallback when the camera rejects the
+     * 2-argument form with ParameterNotSupported.
+     */
+    suspend fun nikonCaptureRecInMedia(af: Boolean, toCard: Boolean): PtpResponse {
+        val afParam = if (af) 0xFFFFFFFEL else 0xFFFFFFFFL
+        val target  = if (toCard) 0L else 1L
+        val resp = sendCommand(
+            PtpConstants.OP_NIKON_INITIATE_CAPTURE_RECINMEDIA,
+            listOf(afParam, target),
+        )
+        if (resp.code == PtpConstants.RC_PARAMETER_NOT_SUPPORTED) {
+            // Nikon D3x and similar only accept a single 0xFFFFFFFF argument.
+            return sendCommand(
+                PtpConstants.OP_NIKON_INITIATE_CAPTURE_RECINMEDIA,
+                listOf(0xFFFFFFFFL),
+            )
+        }
+        return resp
+    }
 
     /** Drain one interrupt event (ObjectAdded etc.) to keep the endpoint clean. */
     suspend fun drainInterruptEvent() {
