@@ -4,9 +4,14 @@ on:
   push:
     tags:
       - 'v*'
+  # Allows a debug APK to be built manually from any branch via the Actions tab
+  # (pick the branch in the "Run workflow" dropdown).
+  workflow_dispatch:
 
 jobs:
   build-and-release:
+    # Only run the signed release + GitHub Release flow for pushed version tags.
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
@@ -43,4 +48,32 @@ jobs:
           target_commitish: main
           generate_release_notes: true
           files: "app/build/outputs/apk/release/nico-${{ github.ref_name }}.apk"
+
+  debug-build:
+    # Runs only for manual "Run workflow" dispatches; builds an installable debug APK
+    # (auto-signed with the debug keystore, no secrets required) from the selected branch.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Build debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nico-debug-${{ github.ref_name }}-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
