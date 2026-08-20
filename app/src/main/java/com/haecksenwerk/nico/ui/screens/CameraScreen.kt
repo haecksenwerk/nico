@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,20 +107,20 @@ private fun PeakingColor.toOverlayColor(): Color = Color(
 fun CameraScreen(
     uiState: CameraUiState,
     liveViewBitmap: ImageBitmap?,
-    peakingOverlay: ImageBitmap? = null,
     onCaptureClicked: () -> Unit,
     onFocusClicked: () -> Unit,
     onDelaySelected: (Int) -> Unit,
     onPropertySelected: (propCode: Int, index: Int) -> Unit,
     onLiveViewToggle: () -> Unit,
-    onFocusPeakingToggle: () -> Unit = {},
     onAfAreaSelected: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+    peakingOverlay: ImageBitmap? = null,
+    onFocusPeakingToggle: () -> Unit = {},
     cameraControlMode: CameraControlMode = CameraControlMode.TIMER,
     onMfDrive: (direction: Int) -> Unit = {},
     peakingColor: PeakingColor = PeakingColor.RED,
     mfSensitivity: Int = MF_SENS_LEVELS[1],
     onMfSensSelected: (Int) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val isReady = uiState.connectionState == ConnectionState.READY ||
             uiState.connectionState == ConnectionState.CAPTURING
@@ -199,7 +200,7 @@ fun CameraScreen(
                 var moveTick by remember { mutableIntStateOf(0) }
                 LaunchedEffect(moveTick) {
                     if (focusDriveDirection != 0) {
-                        delay(120)
+                        delay(120.milliseconds)
                         focusDriveDirection = 0
                     }
                 }
@@ -388,15 +389,12 @@ private fun BatteryIcon(level: Int, modifier: Modifier = Modifier) {
                 cornerRadius = CornerRadius(1.dp.toPx()),
             )
 
-            // Inner area — pad matches the horizontal gap between segments for uniform spacing
-            val gap   = 1.5f.dp.toPx()
-            val pad   = gap
-            val innerL = pad
-            val innerT = pad
-            val innerR = bodyW - pad
-            val innerB = bodyH - pad
-            val innerW = innerR - innerL
-            val innerH = innerB - innerT
+            // Inner area — padding matches the horizontal gap between segments for uniform spacing
+            val gap    = 1.5f.dp.toPx()
+            val innerR = bodyW - gap
+            val innerB = bodyH - gap
+            val innerW = innerR - gap
+            val innerH = innerB - gap
             val slant  = innerH * 0.55f
 
             // W  = the equal reference width (outer wide-end = middle = inner wide-end)
@@ -409,17 +407,16 @@ private fun BatteryIcon(level: Int, modifier: Modifier = Modifier) {
             val baseW = w - slant
 
             // Segment start positions (non-uniform because outer segs are narrower)
-            val p0 = innerL
-            val p1 = innerL + baseW + gap
+            val p1 = gap + baseW + gap
             val p2 = p1 + w + gap
 
-            clipRect(innerL, innerT, innerR, innerB) {
-                listOf(p0 to baseW, p1 to w, p2 to baseW).forEachIndexed { i, (bx, bw) ->
+            clipRect(gap, gap, innerR, innerB) {
+                listOf(gap to baseW, p1 to w, p2 to baseW).forEachIndexed { i, (bx, bw) ->
                     val path = Path().apply {
                         moveTo(bx,                                  innerB)
                         lineTo(if (i == 2) innerR else bx + bw,    innerB)
-                        lineTo(bx + bw + slant,                    innerT)
-                        lineTo(if (i == 0) bx else bx + slant,     innerT)
+                        lineTo(bx + bw + slant,                    gap)
+                        lineTo(if (i == 0) bx else bx + slant,     gap)
                         close()
                     }
                     if (i < filledSegments) {
@@ -550,7 +547,7 @@ private fun LiveViewArea(
     var tapNorm by remember { mutableStateOf<Offset?>(null) }
     LaunchedEffect(tapNorm) {
         if (tapNorm != null) {
-            delay(2_000)
+            delay(2_000.milliseconds)
             tapNorm = null
         }
     }
