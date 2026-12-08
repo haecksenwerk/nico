@@ -79,11 +79,6 @@ object PtpConstants {
     // ring moves focus.  Used to disable the in-app focus wheel.
     const val NIKON_FOCUS_MODE_MF_FIXED = 3
     const val NIKON_FOCUS_MODE_MF = 4
-    // Enum (UINT32 on older bodies, UINT16 on the Z5 II); max value × 4 = ChangeAfArea x-range
-    // APS-C bodies (Z fc, Z30, Z50): [0,360,720,1440] → x_max=5760
-    // Full-frame bodies (Z6, Z6II):  [0,512,1024,2048] → x_max=8192
-    // Z5 II (measured with gphoto2):  [0,320,640,1280,2560] → x_max=10240 (unverified for AF taps)
-    const val PROP_NIKON_LIVE_VIEW_ZOOM_AREA = 0xD1BD
     const val PROP_NIKON_ISO_EX = 0xD0B4          // UINT32: ISO value (read from camera events)
     const val PROP_NIKON_LIVE_VIEW_STATUS = 0xD1A2   // UINT8: 1 = live view running
     const val PROP_NIKON_EXPOSURE_TIME = 0xD100   // UINT32: shutter speed, encoding (num<<16)|den; 0xFFFFFFFF=Bulb

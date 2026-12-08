@@ -233,14 +233,9 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
     fun onAfAreaSelected(normX: Float, normY: Float) {
         if (uiState.value.connectionState != ConnectionState.READY) return
         if (!uiState.value.liveViewActive) return
-        // x-range = LiveViewZoomArea max × 2 (body-specific; see PROP_NIKON_LIVE_VIEW_ZOOM_AREA).
-        // y-range = x-range × (LiveView JPEG height / width) to match sensor aspect ratio.
-        val xMax = repository.afAreaXMax.value.takeIf { it > 0 } ?: return
-        val bm = liveViewBitmap.value
-        val yMax = if (bm != null && bm.width > 0)
-            (xMax.toLong() * bm.height / bm.width).toInt()
-        else
-            xMax * 2 / 3   // fallback: assume 3:2 sensor
+        // ChangeAfArea takes sensor-pixel coordinates; the range comes from the frame header.
+        val (xMax, yMax) = repository.afCoordSize.value
+        if (xMax <= 0 || yMax <= 0) return
         val camX = (normX * xMax).roundToInt()
         val camY = (normY * yMax).roundToInt()
         val prev = afJob

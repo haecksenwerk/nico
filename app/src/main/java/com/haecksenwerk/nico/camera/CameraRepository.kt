@@ -37,11 +37,11 @@ data class PropDescResult(val dataType: Int, val values: List<Long>)
 
 data class CameraProperties(
     val batteryLevel: Int = 0,
-    val exposureProgramMode: Int = 0,  // 1=M 2=P 3=A 4=S 0x8010=AUTO (from 0x500E, read-only)
+    val exposureProgramMode: Int = 0,  // 1=M 2=P 3=A 4=S 0x8010=AUTO 0x8050–52=U1–U3 (0x500E)
     val fNumber: Int = 0,              // f × 100 (280 = f/2.8)
-    val nikonExposureTime: Long = 0,   // Nikon encoding (num<<16)|den from 0xD100 (display only)
+    val nikonExposureTime: Long = 0,   // Nikon encoding (num<<16)|den from 0xD100
     val isoValue: Long = 0,            // raw ISO number (read from 0x500F)
-    val exposureBias: Int = 0,         // EV × 1000 (INT16 from 0x5010, display only)
+    val exposureBias: Int = 0,         // EV × 1000 (INT16 from 0x5010)
     val whiteBalance: Int = 0,
     val meteringMode: Int = 0,         // 2=CW 3=Matrix 4=Spot 0x8010=HL-W
     val focusModeNikon: Int = 0,       // 0xD061 value: 0=AF-S, 1=AF-C, 4=MF (writable)
@@ -94,10 +94,10 @@ class CameraRepository(private val usbManager: UsbManager) {
     private val _liveViewFrame = MutableStateFlow<ByteArray?>(null)
     val liveViewFrame: StateFlow<ByteArray?> = _liveViewFrame.asStateFlow()
 
-    // ChangeAfArea x-coordinate range = LiveViewZoomArea max × 2.
-    // Populated at connect time; 0 until the property has been read.
-    private val _afAreaXMax = MutableStateFlow(0)
-    val afAreaXMax: StateFlow<Int> = _afAreaXMax.asStateFlow()
+    // ChangeAfArea coordinate system (width, height), taken from the live-view frame header.
+    // (0, 0) until the first frame arrives; AF-area taps need live view anyway.
+    private val _afCoordSize = MutableStateFlow(0 to 0)
+    val afCoordSize: StateFlow<Pair<Int, Int>> = _afCoordSize.asStateFlow()
 
     private var transport: PtpTransport? = null
     private var session: PtpSession? = null
@@ -105,6 +105,9 @@ class CameraRepository(private val usbManager: UsbManager) {
     private var pollJob: Job? = null
     private var liveViewJob: Job? = null
     @Volatile private var liveViewShouldRun = false
+    // True while startLiveView() is retrying; a toggle in that window would send EndLiveView and
+    // then be overtaken by the still-running start.
+    @Volatile private var liveViewStarting = false
 
     // Controls whether live view is started automatically when the camera becomes ready.
     // Updated by MainActivity from the settings flow.
@@ -216,7 +219,7 @@ class CameraRepository(private val usbManager: UsbManager) {
         _cameraName.value = ""
         _properties.value = CameraProperties()
         _propEnums.value = emptyMap()
-        _afAreaXMax.value = 0
+        _afCoordSize.value = 0 to 0
         _error.value = null
         thumbCache.evictAll()
     }
@@ -339,22 +342,28 @@ class CameraRepository(private val usbManager: UsbManager) {
     // ── Live view ─────────────────────────────────────────────────────────────
 
     suspend fun toggleLiveView() {
+        if (liveViewStarting) return
         if (_liveViewActive.value) stopLiveView() else startLiveView()
     }
 
     private suspend fun startLiveView() {
         val s = session ?: return
+        if (liveViewStarting) return
+        liveViewStarting = true
         _liveViewActive.value = true  // Update UI immediately so toggle shows ON + spinner
-
-        startLiveViewVerified(s)?.let { problem ->
-            try { ptpMutex.withLock { s.endLiveView() } } catch (_: Exception) {}
-            _liveViewActive.value = false
-            _error.value = problem
-            return
+        try {
+            startLiveViewVerified(s)?.let { problem ->
+                try { ptpMutex.withLock { s.endLiveView() } } catch (_: Exception) {}
+                _liveViewActive.value = false
+                _error.value = problem
+                return
+            }
+            liveViewShouldRun = true
+            liveViewJob?.cancel()
+            liveViewJob = repoScope.launch { liveViewLoop() }
+        } finally {
+            liveViewStarting = false
         }
-        liveViewShouldRun = true
-        liveViewJob?.cancel()
-        liveViewJob = repoScope.launch { liveViewLoop() }
     }
 
     /**
@@ -439,7 +448,7 @@ class CameraRepository(private val usbManager: UsbManager) {
         while (liveViewShouldRun) {
             if (_state.value == ConnectionState.CAPTURING) { delay(100.milliseconds); continue }
             val t0 = System.currentTimeMillis()
-            val jpeg = try {
+            val frame = try {
                 ptpMutex.withLock { s.getLiveViewImage() }
             } catch (e: Exception) {
                 val msg = e.message ?: ""
@@ -449,7 +458,11 @@ class CameraRepository(private val usbManager: UsbManager) {
                     else -> { delay(50.milliseconds); continue }
                 }
             }
-            if (jpeg != null) _liveViewFrame.value = jpeg
+            if (frame != null) {
+                _liveViewFrame.value = frame.jpeg
+                if (frame.coordWidth > 0 && frame.coordHeight > 0)
+                    _afCoordSize.value = frame.coordWidth to frame.coordHeight
+            }
             // Yield for at least 100 ms so GetDevicePropDesc / SetDevicePropValue
             // can acquire the mutex between frames without starvation.
             val elapsed = System.currentTimeMillis() - t0
@@ -467,14 +480,6 @@ class CameraRepository(private val usbManager: UsbManager) {
             if (values.isNotEmpty()) result[propCode] = PropDescResult(dataType, values)
         }
         _propEnums.value = result
-
-        // Derive ChangeAfArea coordinate range from LiveViewZoomArea max value.
-        // ZoomArea max = half the x-coordinate range (furthest center a zoom window can sit).
-        val (_, zoomAreaValues) = try {
-            ptpMutex.withLock { s.getDevicePropDescEnum(PtpConstants.PROP_NIKON_LIVE_VIEW_ZOOM_AREA) }
-        } catch (_: Exception) { 0 to emptyList() }
-        val zoomAreaMax = zoomAreaValues.maxOrNull()?.toInt() ?: 0
-        if (zoomAreaMax > 0) _afAreaXMax.value = zoomAreaMax * 4
     }
 
     suspend fun setDeviceProp(propCode: Int, value: Long) {

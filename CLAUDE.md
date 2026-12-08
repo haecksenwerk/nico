@@ -141,11 +141,12 @@ M/S. Dial-bound properties (shutter, mode) are only settable in PC-control mode 
 - Nikon Z bodies ignore the `0xFFFFFFFF` parent wildcard in `GetObjectHandles` and return the whole
   object list regardless of the parent given, so `listImages()` walks the tree manually and
   de-duplicates handles (duplicate keys would crash `LazyVerticalGrid`).
-- `ChangeAfArea` (0x9205) takes camera-space pixel coordinates whose x-range is derived at runtime
-  from the max of `LiveViewZoomArea` (0xD1BD) × 4 — APS-C and full-frame bodies differ.
+- `ChangeAfArea` (0x9205) takes sensor-pixel coordinates (Z5 II: 6048×4032, Z fc: 5568×3712). The range is read
+  from each live-view frame header (big-endian UINT16 at offsets 12/14), not guessed per body.
 - `MfDrive` (0x9204) is silently ignored when the *camera* is in MF (focus mode 3 or 4); only the
   lens ring moves focus then. The UI disables the focus wheel via `cameraFocusModeMf`.
-- Live-view frames arrive as an opaque header followed by a JPEG; `extractJpeg` scans for SOI/EOI.
+- Live-view frames arrive as a big-endian header followed by a JPEG; `parseLiveViewFrame` scans for
+  SOI/EOI and reads the header layout documented there.
 - StartLiveView's response is not proof live view started: right after a shot the Z fc answers
   DeviceBusy and drops the request. `startLiveViewVerified()` retries until `LiveViewStatus`
   (0xD1A2) reads 1.

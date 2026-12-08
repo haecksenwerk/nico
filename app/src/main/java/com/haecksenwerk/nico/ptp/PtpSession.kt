@@ -26,6 +26,12 @@ data class PtpDataResponse(
 
 class PtpException(message: String) : Exception(message)
 
+/**
+ * One live-view frame: the JPEG plus the size of the coordinate system that ChangeAfArea (0x9205)
+ * uses, read from the frame header. [coordWidth]/[coordHeight] are 0 when the header is missing.
+ */
+class LiveViewFrame(val jpeg: ByteArray, val coordWidth: Int, val coordHeight: Int)
+
 // ── Session ───────────────────────────────────────────────────────────────────
 
 /**
@@ -332,6 +338,7 @@ class PtpSession(private val transport: PtpTransport) {
      * GetDevicePropDesc (0x1014): returns the property's PTP data type and its enumerated
      * allowed values, sign-extended to Long (negative for signed INT types).
      * Returns (dataType=0, emptyList) on any error or for non-enumeration properties.
+     * A read-only property (GetSet = 0) also yields an empty list.
      *
      * Wire format (DevicePropDesc, all little-endian):
      *   UINT16  DevicePropCode
@@ -469,24 +476,39 @@ class PtpSession(private val transport: PtpTransport) {
      * Throws PtpException("DeviceBusy") when the camera needs a brief retry.
      * Returns null for any other non-OK response.
      */
-    suspend fun getLiveViewImage(): ByteArray? {
+    suspend fun getLiveViewImage(): LiveViewFrame? {
         val dr = sendCommandReadData(PtpConstants.OP_NIKON_GET_LIVEVIEW_IMG)
         return when (dr.response.code) {
-            PtpConstants.RC_OK -> extractJpeg(dr.payload)
+            PtpConstants.RC_OK -> parseLiveViewFrame(dr.payload)
             PtpConstants.RC_NIKON_NOT_LIVEVIEW -> throw PtpException("NotLiveView")
             PtpConstants.RC_DEVICE_BUSY -> throw PtpException("DeviceBusy")
             else -> null
         }
     }
 
-    private fun extractJpeg(data: ByteArray): ByteArray? {
+    /**
+     * The frame is a header followed by a JPEG (SOI…EOI). Header fields are big-endian, unlike the
+     * rest of PTP. Measured identically on Z5 II and Z fc (384-byte header):
+     *   0 UINT32 header length − 8 · 4 UINT32 JPEG size · 8/10 JPEG width/height
+     *   12/14 coordinate-system width/height (sensor pixels: Z5 II 6048×4032, Z fc 5568×3712)
+     *   16/18 display-area size · 20/22 display-area center
+     *   24/26 AF-frame size · 28/30 AF-frame center (follows ChangeAfArea, snapped to AF points)
+     */
+    private fun parseLiveViewFrame(data: ByteArray): LiveViewFrame? {
         val soi = (0 until data.size - 1).firstOrNull { i ->
             data[i] == 0xFF.toByte() && data[i + 1] == 0xD8.toByte()
         } ?: return null
         val eoi = (soi until data.size - 1).lastOrNull { i ->
             data[i] == 0xFF.toByte() && data[i + 1] == 0xD9.toByte()
         }
-        return data.copyOfRange(soi, if (eoi != null) eoi + 2 else data.size)
+        val jpeg = data.copyOfRange(soi, if (eoi != null) eoi + 2 else data.size)
+        if (soi < 16) return LiveViewFrame(jpeg, 0, 0)
+        val header = ByteBuffer.wrap(data, 0, soi).order(ByteOrder.BIG_ENDIAN)
+        return LiveViewFrame(
+            jpeg,
+            coordWidth = header.getShort(12).toInt() and 0xFFFF,
+            coordHeight = header.getShort(14).toInt() and 0xFFFF,
+        )
     }
 
     /** Trigger Nikon autofocus (PTP_OC_NIKON_AfDrive). */
