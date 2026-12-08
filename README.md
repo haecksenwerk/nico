@@ -15,7 +15,7 @@ An Android app for controlling Nikon Z-series cameras directly over a USB cable,
 
 Built with Kotlin and Jetpack Compose (Material 3).
 
-The app has been tested exclusively on a Google Pixel 9 using a Nikon Z fc. While other Nikon Z models should be compatible, certain functions may vary by camera model. 
+The app has been tested exclusively on a Google Pixel 9 using a Nikon Z fc and a Nikon Z5 II. While other Nikon Z models should be compatible, certain functions may vary by camera model. 
 Additionally, please ensure your Android device supports USB-OTG mode.
 
 <br />
@@ -53,7 +53,7 @@ The easiest way to install and keep NICO up to date is via [Obtainium](https://g
 https://github.com/haecksenwerk/nico
 ```
 
-The app‑signing certificate hash is shown in the Obtainium info screen for radioMii. Check if it is identical to the SHA‑256 fingerprint:
+The app‑signing certificate hash is shown in the Obtainium info screen for NICO. Check if it is identical to the SHA‑256 fingerprint:
 
 ```
 88:CF:E4:BF:74:80:E7:BC:7B:CC:37:64:B1:73:5B:8E:B9:A1:99:2D:A9:7F:08:4A:FD:47:9C:41:ED:4F:7D:B8
@@ -71,8 +71,9 @@ Grab the latest signed APK directly from the [Releases](https://github.com/haeck
 
 1. **Connect** the camera to your phone with a USB-OTG cable and power it on - the app connects automatically.
 2. **Live view** starts on the main screen. Tap the camera icon to toggle it on or off.
-3. **Change settings** by tapping any property tile (aperture, white balance, metering, focus mode) and selecting a value from the picker.
-   - Mode, Shutter speed, EV compensation, and ISO are **display-only** - they reflect the current camera state but cannot be changed from the app.
+3. **Change settings** by tapping any property tile (mode, shutter speed, aperture, ISO, EV compensation, white balance, metering, focus mode) and selecting a value from the picker.
+   - Aperture can be set in **M** and **A** mode, shutter speed in **M** and **S** mode.
+   - While connected, the app takes control of mode and shutter speed, so the settings from the app apply regardless of the camera's mode or shutter dial position.
 4. **Select AF area** by tapping anywhere on the live view image. A yellow bracket appears briefly at the tapped spot to confirm the new focus point.
 5. **Focus** by pressing the circular focus button to the left of the shutter button. The button turns green when the camera has acquired focus and red when it has not.
 6. **Manual focus** by setting *Controls* to *MF* in Settings - this swaps the timer for a focus wheel beneath the live view. Drag the wheel to drive focus, and tap the dial beside it to change the step size (Low / Medium / High).

@@ -219,30 +219,15 @@ class PtpSession(private val transport: PtpTransport) {
         return written
     }
 
-    /** Pattern B: command → data container → response. */
+    /**
+     * Pattern B: command → data container → response.
+     * Reads the full declared data length: a single bulkIn caps at MAX_BULK_BUFFER, and the tail
+     * of a longer payload would otherwise be misread as the response.
+     */
     suspend fun sendCommandReadData(
         opCode: Int,
         params: List<Long> = emptyList(),
-    ): PtpDataResponse {
-        val txId = nextTxId()
-        val n = transport.bulkOut(buildCommand(opCode, txId, params))
-        if (n < 0) throw PtpException("bulkOut failed (op=0x${opCode.toString(16)})")
-
-        val first = transport.bulkIn() ?: throw PtpException("No data (op=0x${opCode.toString(16)})")
-
-        return if (containerType(first) == PtpConstants.CONTAINER_TYPE_DATA) {
-            val payload = first.copyOfRange(
-                PtpConstants.CONTAINER_HEADER_SIZE.coerceAtMost(first.size),
-                first.size,
-            )
-            val respRaw = transport.bulkIn()
-                ?: throw PtpException("No response after data (op=0x${opCode.toString(16)})")
-            PtpDataResponse(payload, parseResponse(respRaw))
-        } else {
-            // Camera skipped data phase (error path)
-            PtpDataResponse(ByteArray(0), parseResponse(first))
-        }
-    }
+    ): PtpDataResponse = sendCommandReadAllData(opCode, params)
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -254,10 +239,14 @@ class PtpSession(private val transport: PtpTransport) {
     // ── Standard operations ───────────────────────────────────────────────────
 
     suspend fun openSession(sessionId: Int = 1): PtpResponse {
+        // PTP spec / libgphoto2 ptp_opensession(): OpenSession carries TransactionID 0 and the
+        // counter restarts after it.
+        txCounter = 0
         val resp = sendCommand(PtpConstants.OP_OPEN_SESSION, listOf(sessionId.toLong()))
         // Camera keeps a session open after cable pull; close the stale one and retry.
         if (resp.code == PtpConstants.RC_SESSION_ALREADY_OPEN) {
             try { sendCommand(PtpConstants.OP_CLOSE_SESSION) } catch (_: Exception) {}
+            txCounter = 0
             return sendCommand(PtpConstants.OP_OPEN_SESSION, listOf(sessionId.toLong()))
         }
         return resp
@@ -366,7 +355,7 @@ class PtpSession(private val transport: PtpTransport) {
 
             buf.short                                       // DevicePropCode
             val dataType = buf.short.toInt() and 0xFFFF
-            buf.get()                                       // GetSet
+            val getSet = buf.get().toInt() and 0xFF         // 0 = read-only, 1 = settable
             val valueSize = when (dataType) {
                 0x0001, 0x0002 -> 1   // INT8, UINT8
                 0x0003, 0x0004 -> 2   // INT16, UINT16
@@ -378,6 +367,8 @@ class PtpSession(private val transport: PtpTransport) {
             repeat(valueSize * 2) { buf.get() }             // skip DefaultValue + CurrentValue
             val formFlag = buf.get().toInt() and 0xFF
             if (formFlag != 0x02) return dataType to emptyList()
+            // Read-only on this body: no picker values, so the UI renders a display-only tile.
+            if (getSet == 0) return dataType to emptyList()
             if (buf.remaining() < 2) return dataType to emptyList()
             val count = buf.short.toInt() and 0xFFFF
 
@@ -449,9 +440,12 @@ class PtpSession(private val transport: PtpTransport) {
 
     // ── Live view ─────────────────────────────────────────────────────────────
 
-    suspend fun startLiveView() {
-        requireOk(sendCommand(PtpConstants.OP_NIKON_START_LIVEVIEW), "StartLiveView")
-    }
+    /** Returns the raw response code; the caller confirms the switch via LiveViewStatus. */
+    suspend fun startLiveView(): Int = sendCommand(PtpConstants.OP_NIKON_START_LIVEVIEW).code
+
+    /** Nikon ChangeCameraMode (0x90C2). Returns the raw response code. */
+    suspend fun changeCameraMode(mode: Int): Int =
+        sendCommand(PtpConstants.OP_NIKON_CHANGE_CAMERA_MODE, listOf(mode.toLong())).code
 
     suspend fun endLiveView() {
         // Ignore errors — camera may already have stopped live view

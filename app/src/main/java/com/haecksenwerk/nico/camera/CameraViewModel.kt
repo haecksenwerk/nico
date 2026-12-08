@@ -156,15 +156,22 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
             mfFarLimit = mfBits.farLimit,
             cameraFocusModeMf = props.focusModeNikon == PtpConstants.NIKON_FOCUS_MODE_MF ||
                     props.focusModeNikon == PtpConstants.NIKON_FOCUS_MODE_MF_FIXED,
-            modeEdit     = EditableProperty(PtpConstants.PROP_EXPOSURE_PROGRAM_MODE),  // read-only on Z series
-            isoEdit      = EditableProperty(PtpConstants.PROP_NIKON_ISO_EX),
+            // Editable when the body reports 0x500E settable (GetSet=1), i.e. in PC-control mode.
+            modeEdit     = buildEditable(PtpConstants.PROP_EXPOSURE_PROGRAM_MODE,  props.exposureProgramMode.toLong(),  propEnums) { formatExposureMode(it.toInt()) },
+            // libgphoto2 sets ISO through the standard ExposureIndex (0x500F), not the Nikon
+            // 0xD0B4 mirror.
+            isoEdit      = buildEditable(PtpConstants.PROP_EXPOSURE_INDEX,         props.isoValue,                      propEnums) { formatIso(it) },
             focusEdit    = buildEditable(PtpConstants.PROP_NIKON_FOCUS_MODE,       props.focusModeNikon.toLong(),       propEnums) { formatFocusModeNikon(it) },
             wbEdit       = buildEditable(PtpConstants.PROP_WHITE_BALANCE,          props.whiteBalance.toLong(),         propEnums) { formatWhiteBalance(it.toInt()) },
             apertureEdit = if (props.exposureProgramMode == 1 || props.exposureProgramMode == 3)
                 buildEditable(PtpConstants.PROP_F_NUMBER, props.fNumber.toLong(), propEnums) { formatFNumber(it.toInt()) }
             else EditableProperty(PtpConstants.PROP_F_NUMBER),
-            shutterEdit  = EditableProperty(PtpConstants.PROP_NIKON_EXPOSURE_TIME),
-            evCompEdit   = EditableProperty(PtpConstants.PROP_EXPOSURE_BIAS),
+            // Shutter is only the user's to choose in M and S; libgphoto2 writes 0xD100
+            // ("shutterspeed2", _put_Nikon_ShutterSpeed) as a plain UINT32 (num<<16)|den.
+            shutterEdit  = if (props.exposureProgramMode == 1 || props.exposureProgramMode == 4)
+                buildEditable(PtpConstants.PROP_NIKON_EXPOSURE_TIME, props.nikonExposureTime, propEnums) { formatNikonShutter(it) }
+            else EditableProperty(PtpConstants.PROP_NIKON_EXPOSURE_TIME),
+            evCompEdit   = buildEditable(PtpConstants.PROP_EXPOSURE_BIAS,          props.exposureBias.toLong(),         propEnums) { formatExposureBias(it.toInt()) },
             meteringEdit = buildEditable(PtpConstants.PROP_EXPOSURE_METERING_MODE, props.meteringMode.toLong(),         propEnums) { formatMetering(it.toInt()) },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CameraUiState())
@@ -335,6 +342,10 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
         3 -> "A"
         4 -> "S"
         0x8010 -> "AUTO"
+        // User settings banks; the Z5 II lists them in its 0x500E enum (names per libgphoto2).
+        0x8050 -> "U1"
+        0x8051 -> "U2"
+        0x8052 -> "U3"
         else -> "--"
     }
 

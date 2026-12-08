@@ -36,6 +36,10 @@ object PtpConstants {
     const val OP_NIKON_MF_DRIVE = 0x9204       // PTP_OC_NIKON_MfDrive — 2 params: direction flag, step amount
     const val MF_DIRECTION_NEAR = 0x1          // flag=0x1: drive toward near focus (closer)
     const val MF_DIRECTION_FAR  = 0x2          // flag=0x2: drive toward far focus (infinity)
+    // PTP_OC_NIKON_ChangeCameraMode, 1 param: 1 = PC control, 0 = camera control (libgphoto2 sends
+    // 1 before live view/capture and 0 in camera_unprepare_capture()). Only in PC control do the
+    // Z fc and Z5 II accept shutter speed and exposure mode writes over their dials.
+    const val OP_NIKON_CHANGE_CAMERA_MODE = 0x90C2
     const val OP_NIKON_START_LIVEVIEW = 0x9201
     const val OP_NIKON_END_LIVEVIEW = 0x9202
     const val OP_NIKON_GET_LIVEVIEW_IMG = 0x9203
@@ -61,7 +65,9 @@ object PtpConstants {
     const val PROP_WHITE_BALANCE = 0x5005   // UINT16
     const val PROP_F_NUMBER = 0x5007        // UINT16, f×100 (e.g. 280 = f/2.8)
     const val PROP_EXPOSURE_METERING_MODE = 0x500B  // UINT16: 2=CW 3=Matrix 4=Spot 0x8010=HL-W
-    const val PROP_EXPOSURE_PROGRAM_MODE = 0x500E  // UINT16: 1=M 2=P 3=A 4=S 0x8010=AUTO — read-only on Z series
+    // UINT16: 1=M 2=P 3=A 4=S 0x8010=AUTO 0x8050–0x8052=U1–U3. Read-only in camera-control mode
+    // (the mode dial owns it); settable in PC-control mode on Z fc and Z5 II.
+    const val PROP_EXPOSURE_PROGRAM_MODE = 0x500E
     const val PROP_EXPOSURE_INDEX = 0x500F  // UINT16 or UINT32 depending on body, ISO value
     const val PROP_EXPOSURE_BIAS = 0x5010   // INT16, EV × 1000 (writable on Z series)
 
@@ -73,11 +79,13 @@ object PtpConstants {
     // ring moves focus.  Used to disable the in-app focus wheel.
     const val NIKON_FOCUS_MODE_MF_FIXED = 3
     const val NIKON_FOCUS_MODE_MF = 4
-    // UINT32 enum; max value × 4 = ChangeAfArea x-coordinate range
+    // Enum (UINT32 on older bodies, UINT16 on the Z5 II); max value × 4 = ChangeAfArea x-range
     // APS-C bodies (Z fc, Z30, Z50): [0,360,720,1440] → x_max=5760
     // Full-frame bodies (Z6, Z6II):  [0,512,1024,2048] → x_max=8192
+    // Z5 II (measured with gphoto2):  [0,320,640,1280,2560] → x_max=10240 (unverified for AF taps)
     const val PROP_NIKON_LIVE_VIEW_ZOOM_AREA = 0xD1BD
     const val PROP_NIKON_ISO_EX = 0xD0B4          // UINT32: ISO value (read from camera events)
+    const val PROP_NIKON_LIVE_VIEW_STATUS = 0xD1A2   // UINT8: 1 = live view running
     const val PROP_NIKON_EXPOSURE_TIME = 0xD100   // UINT32: shutter speed, encoding (num<<16)|den; 0xFFFFFFFF=Bulb
 
     // Event codes
