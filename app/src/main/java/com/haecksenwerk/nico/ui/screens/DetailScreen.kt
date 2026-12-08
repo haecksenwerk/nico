@@ -1,7 +1,6 @@
 package com.haecksenwerk.nico.ui.screens
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -12,14 +11,20 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -27,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,12 +53,17 @@ import com.haecksenwerk.nico.browser.BrowserUiState
 import com.haecksenwerk.nico.browser.BrowserViewModel
 import com.haecksenwerk.nico.browser.ExifData
 import com.haecksenwerk.nico.browser.PreviewResult
+import com.haecksenwerk.nico.browser.isVideo
 import com.haecksenwerk.nico.ptp.PtpObjectInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/**
+ * Full-screen preview of one picture; swiping moves through all pictures on the card in grid
+ * order (videos have no preview and are skipped).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(
@@ -65,34 +75,45 @@ fun DetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsState()
-    val info: PtpObjectInfo? = (uiState as? BrowserUiState.Ready)?.items?.find { it.handle == handle }
+    val downloadedFilenames by viewModel.downloadedFilenames.collectAsState()
+    val downloadProgress by viewModel.downloadProgress.collectAsState()
+    val message by viewModel.message.collectAsState()
 
-    var result by remember { mutableStateOf<PreviewResult?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val pictures = (uiState as? BrowserUiState.Ready)?.items?.filterNot { it.isVideo } ?: emptyList()
+    val pagerState = rememberPagerState(
+        initialPage = pictures.indexOfFirst { it.handle == handle }.coerceAtLeast(0),
+        pageCount = { pictures.size },
+    )
+    val current: PtpObjectInfo? = pictures.getOrNull(pagerState.currentPage)
 
-    LaunchedEffect(handle, info?.objectFormat) {
-        if (info != null) {
-            loading = true
-            result = viewModel.getPreview(handle, info.filename)
-            loading = false
-        }
+    // Loaded previews by handle, shared by the pages and the Share action.
+    val previews = remember { mutableStateMapOf<Long, PreviewResult>() }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Each preview is up to a 4 MB partial read: keep only the visible page and its neighbours.
+    LaunchedEffect(pagerState.currentPage, pictures) {
+        val keep = (pagerState.currentPage - 1..pagerState.currentPage + 1)
+            .mapNotNull { pictures.getOrNull(it)?.handle }
+            .toSet()
+        previews.keys.retainAll(keep)
     }
 
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 8f)
-        if (scale > 1f) offset += panChange else offset = Offset.Zero
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.messageShown()
+        }
     }
 
     Scaffold(
         modifier = modifier,
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = info?.filename ?: "",
+                        text = current?.filename ?: "",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -104,9 +125,31 @@ fun DetailScreen(
                     }
                 },
                 actions = {
+                    if (current != null) {
+                        val saved = current.filename in downloadedFilenames
+                        IconButton(
+                            onClick = { viewModel.downloadOne(current) },
+                            enabled = !saved && downloadProgress == null,
+                        ) {
+                            if (downloadProgress != null) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (saved) Icons.Default.DownloadDone else Icons.Default.Download,
+                                    contentDescription = if (saved) "Saved to phone" else "Save to phone",
+                                    tint = Color.White.copy(alpha = if (saved) 0.5f else 1f),
+                                )
+                            }
+                        }
+                    }
+                    val shareBytes = current?.let { previews[it.handle]?.imageBytes }
                     IconButton(
                         onClick = {
-                            val bytes = result?.imageBytes ?: return@IconButton
+                            val bytes = shareBytes ?: return@IconButton
                             scope.launch {
                                 val file = withContext(Dispatchers.IO) {
                                     File(context.cacheDir, "nico_preview.jpg")
@@ -125,7 +168,7 @@ fun DetailScreen(
                                 context.startActivity(Intent.createChooser(intent, null))
                             }
                         },
-                        enabled = result?.imageBytes != null,
+                        enabled = shareBytes != null,
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White)
                     }
@@ -138,56 +181,78 @@ fun DetailScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        HorizontalPager(
+            state = pagerState,
+            key = { pictures[it].handle },
+            beyondViewportPageCount = 1,   // preload the neighbours for a smooth swipe
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(Color.Black),
-        ) {
-            // Image centered over the full content area
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                val previewBytes = result?.imageBytes
-                when {
-                    loading -> CircularProgressIndicator(color = Color.White)
-                    previewBytes != null -> {
-                        val bitmap = remember(previewBytes) {
-                            BitmapFactory.decodeByteArray(previewBytes, 0, previewBytes.size)?.asImageBitmap()
-                        }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap,
-                                contentDescription = info?.filename,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer(
-                                        scaleX = scale,
-                                        scaleY = scale,
-                                        translationX = offset.x,
-                                        translationY = offset.y,
-                                    )
-                                    .transformable(transformState),
-                            )
-                        } else {
-                            Text("Preview not available", color = Color.White)
-                        }
-                    }
-                    else -> Text("Preview not available", color = Color.White)
-                }
-            }
+        ) { page ->
+            val info = pictures[page]
+            PreviewPage(
+                info = info,
+                result = previews[info.handle],
+                onLoad = { previews[info.handle] = viewModel.getPreview(info.handle, info.filename) },
+            )
+        }
+    }
+}
 
-            // EXIF info overlaid at the top so the image can be centered on the full area
-            if (info != null) {
-                ExifHeader(
-                    captureDate = info.captureDate,
-                    exifData = result?.exifData,
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
+@Composable
+private fun PreviewPage(
+    info: PtpObjectInfo,
+    result: PreviewResult?,
+    onLoad: suspend () -> Unit,
+) {
+    LaunchedEffect(info.handle) {
+        if (result == null) onLoad()
+    }
+
+    // Zoom is per page and resets when the page is recomposed fresh after a swipe.
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 8f)
+        offset = if (scale > 1f) offset + panChange else Offset.Zero
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bitmap = result?.bitmap
+            when {
+                result == null -> CircularProgressIndicator(color = Color.White)
+                bitmap != null -> {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = info.filename,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            )
+                            // One-finger drags go to the pager unless the picture is zoomed in.
+                            .transformable(transformState, canPan = { scale > 1f }),
+                    )
+                }
+                else -> Text("Preview not available", color = Color.White)
             }
         }
+
+        // EXIF info overlaid at the top so the image can be centered on the full area
+        ExifHeader(
+            captureDate = info.captureDate,
+            exifData = result?.exifData,
+            modifier = Modifier.align(Alignment.TopStart),
+        )
     }
 }
 

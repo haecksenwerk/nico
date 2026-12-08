@@ -3,11 +3,14 @@ package com.haecksenwerk.nico.browser
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Log
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,6 +20,8 @@ import coil3.key.Keyer
 import coil3.memory.MemoryCache
 import com.haecksenwerk.nico.camera.CameraRepository
 import com.haecksenwerk.nico.camera.ConnectionState
+import com.haecksenwerk.nico.camera.ObjectEvent
+import com.haecksenwerk.nico.ptp.PtpConstants
 import com.haecksenwerk.nico.ptp.PtpObjectInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,17 +40,15 @@ data class ExifData(
     val isoDisplay: String?,
 )
 
-data class PreviewResult(
+/**
+ * [imageBytes] is the JPEG as read from the camera (used for sharing); [bitmap] is the same
+ * picture decoded off the main thread and downsampled for display.
+ */
+class PreviewResult(
     val imageBytes: ByteArray?,
+    val bitmap: ImageBitmap?,
     val exifData: ExifData?,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is PreviewResult) return false
-        return imageBytes.contentEquals(other.imageBytes) && exifData == other.exifData
-    }
-    override fun hashCode(): Int = 31 * (imageBytes?.contentHashCode() ?: 0) + (exifData?.hashCode() ?: 0)
-}
+)
 
 @SuppressLint("StaticFieldLeak")
 class BrowserViewModel(
@@ -77,11 +80,25 @@ class BrowserViewModel(
     private val _downloadedFilenames = MutableStateFlow<Set<String>>(emptySet())
     val downloadedFilenames: StateFlow<Set<String>> = _downloadedFilenames.asStateFlow()
 
+    // Pull-to-refresh: the grid stays visible while the list is re-read.
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    // One-shot result of a save ("Saved 5 · 1 failed"); cleared via [messageShown].
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
     init {
         viewModelScope.launch {
+            var previous = ConnectionState.IDLE
             repository.state.collect { state ->
+                val fromCapture = previous == ConnectionState.CAPTURING
+                previous = state
                 when (state) {
-                    ConnectionState.READY -> loadObjects()
+                    // A shot passes READY → CAPTURING → READY; re-listing the whole card then
+                    // would cost one GetObjectInfo per picture while live view runs. New shots
+                    // arrive through ObjectAdded events instead (see onObjectEvent).
+                    ConnectionState.READY -> if (!fromCapture) loadObjects(initial = true)
                     ConnectionState.IDLE, ConnectionState.USB_CONNECTED, ConnectionState.ERROR -> {
                         _uiState.value = BrowserUiState.NoCamera
                         _selectedHandles.value = emptySet()
@@ -91,40 +108,83 @@ class BrowserViewModel(
                 }
             }
         }
-    }
-
-    fun refresh() {
-        viewModelScope.launch { loadObjects() }
-    }
-
-    private suspend fun loadObjects() {
-        _uiState.value = BrowserUiState.Loading
-        try {
-            val (items, detail) = withContext(Dispatchers.IO) {
-                val all = repository.listImages()
-                val fmtSummary = all.groupBy { "0x${it.objectFormat.toString(16)}" }
-                    .entries.joinToString { "${it.key}×${it.value.size}" }
-                    .ifEmpty { "none" }
-                val sorted = all.sortedByDescending { it.captureDate }
-                sorted to "${all.size} objects (formats: $fmtSummary)"
-            }
-            _downloadedFilenames.value = withContext(Dispatchers.IO) { queryDownloadedFilenames() }
-            _uiState.value = if (items.isEmpty()) BrowserUiState.Empty(detail) else BrowserUiState.Ready(items)
-        } catch (e: Exception) {
-            Log.e(TAG, "loadObjects failed", e)
-            _uiState.value = BrowserUiState.Error(e.message ?: "Failed to load images")
+        viewModelScope.launch {
+            repository.objectEvents.collect { onObjectEvent(it) }
         }
     }
 
-    fun toggleSelection(handle: Long) {
+    fun refresh() {
+        if (_refreshing.value || repository.state.value != ConnectionState.READY) return
+        viewModelScope.launch { loadObjects(initial = false) }
+    }
+
+    /**
+     * [initial] shows the full-screen spinner (first load after connecting). A refresh keeps the
+     * current grid on screen and only drives the pull-to-refresh indicator.
+     */
+    private suspend fun loadObjects(initial: Boolean) {
+        val keepGrid = !initial && _uiState.value is BrowserUiState.Ready
+        if (keepGrid) _refreshing.value = true else _uiState.value = BrowserUiState.Loading
+        try {
+            val items = withContext(Dispatchers.IO) {
+                repository.listImages().sortedByDescending { it.captureDate }
+            }
+            _downloadedFilenames.value = withContext(Dispatchers.IO) { queryDownloadedFilenames() }
+            _uiState.value = if (items.isEmpty()) BrowserUiState.Empty else BrowserUiState.Ready(items)
+            val present = items.mapTo(mutableSetOf()) { it.handle }
+            _selectedHandles.update { it intersect present }
+        } catch (e: Exception) {
+            Log.e(TAG, "loadObjects failed", e)
+            _uiState.value = BrowserUiState.Error(e.message ?: "Failed to load images")
+        } finally {
+            _refreshing.value = false
+        }
+    }
+
+    /** Keeps the grid in step with the card without re-listing it. */
+    private suspend fun onObjectEvent(event: ObjectEvent) {
+        val current = when (val state = _uiState.value) {
+            is BrowserUiState.Ready -> state.items
+            BrowserUiState.Empty -> emptyList()
+            else -> return   // not loaded yet: the initial listing will include it
+        }
+        when (event) {
+            is ObjectEvent.Added -> {
+                if (current.any { it.handle == event.handle }) return
+                val info = repository.getObjectInfo(event.handle) ?: return
+                if (info.objectFormat == PtpConstants.OBJ_FORMAT_ASSOCIATION) return  // new folder
+                _uiState.value = BrowserUiState.Ready(
+                    (current + info).sortedByDescending { it.captureDate }
+                )
+            }
+            is ObjectEvent.Removed -> {
+                val remaining = current.filterNot { it.handle == event.handle }
+                if (remaining.size == current.size) return
+                _uiState.value = if (remaining.isEmpty()) BrowserUiState.Empty
+                else BrowserUiState.Ready(remaining)
+                _selectedHandles.update { it - event.handle }
+            }
+        }
+    }
+
+    fun messageShown() {
+        _message.value = null
+    }
+
+    /** Only pictures not yet on the phone can be selected (videos are never saved). */
+    private fun isSelectable(info: PtpObjectInfo) =
+        !info.isVideo && info.filename !in _downloadedFilenames.value
+
+    fun toggleSelection(info: PtpObjectInfo) {
+        if (!isSelectable(info)) return
         _selectedHandles.update { current ->
-            if (handle in current) current - handle else current + handle
+            if (info.handle in current) current - info.handle else current + info.handle
         }
     }
 
     fun toggleSelectAll(items: List<PtpObjectInfo>) {
         val selectable = items
-            .filter { it.filename !in _downloadedFilenames.value }
+            .filter(::isSelectable)
             .map { it.handle }
         _selectedHandles.update { current ->
             if (current.size == selectable.size && selectable.isNotEmpty()) emptySet()
@@ -139,10 +199,25 @@ class BrowserViewModel(
      */
     suspend fun getPreview(handle: Long, filename: String): PreviewResult = withContext(Dispatchers.IO) {
         val data = repository.getPartialObject(handle, 0L, 4L * 1024 * 1024)
-            ?: return@withContext PreviewResult(null, null)
+            ?: return@withContext PreviewResult(null, null, null)
         val imageBytes = if (filename.isJpeg()) data else extractLargestJpeg(data)
-        val exifData = parseExif(data)
-        PreviewResult(imageBytes, exifData)
+        val bitmap = imageBytes?.let { decodeForDisplay(it) }
+        PreviewResult(imageBytes, bitmap, parseExif(data))
+    }
+
+    /**
+     * Decodes at a power-of-two subsample so the long side stays ≤ [MAX_PREVIEW_SIDE]. A full
+     * 24 MP decode on the main thread during composition was what made swiping stutter.
+     */
+    private fun decodeForDisplay(jpeg: ByteArray): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        val longSide = maxOf(bounds.outWidth, bounds.outHeight)
+        if (longSide <= 0) return null
+        var sample = 1
+        while (longSide / (sample * 2) >= MAX_PREVIEW_SIDE) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)?.asImageBitmap()
     }
 
     private fun parseExif(data: ByteArray): ExifData? {
@@ -221,17 +296,35 @@ class BrowserViewModel(
     }
 
     fun downloadSelected(items: List<PtpObjectInfo>) {
-        val toDownload = items.filter { it.handle in _selectedHandles.value }
-        if (toDownload.isEmpty()) return
+        save(items.filter { it.handle in _selectedHandles.value }, clearSelection = true)
+    }
+
+    /** Save button in the detail view. */
+    fun downloadOne(info: PtpObjectInfo) {
+        if (isSelectable(info)) save(listOf(info), clearSelection = false)
+    }
+
+    private fun save(toDownload: List<PtpObjectInfo>, clearSelection: Boolean) {
+        if (toDownload.isEmpty() || _downloadProgress.value != null) return
         viewModelScope.launch(Dispatchers.IO) {
             _downloadProgress.value = 0f
+            var failed = 0
             toDownload.forEachIndexed { index, info ->
-                runCatching { downloadSingle(info) }
+                runCatching { downloadSingle(info) }.onFailure {
+                    Log.e(TAG, "save ${info.filename} failed", it)
+                    failed++
+                }
                 _downloadProgress.value = (index + 1).toFloat() / toDownload.size
             }
             _downloadedFilenames.value = queryDownloadedFilenames()
             _downloadProgress.value = null
-            _selectedHandles.value = emptySet()
+            if (clearSelection) _selectedHandles.value = emptySet()
+            val saved = toDownload.size - failed
+            _message.value = when {
+                failed == 0 -> if (saved == 1) "Saved ${toDownload[0].filename}" else "Saved $saved pictures"
+                saved == 0 -> if (failed == 1) "Could not save ${toDownload[0].filename}" else "Could not save $failed pictures"
+                else -> "Saved $saved · $failed failed"
+            }
         }
     }
 
@@ -247,7 +340,8 @@ class BrowserViewModel(
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert failed")
             try {
                 resolver.openOutputStream(uri)?.use { out -> repository.downloadObject(info.handle, out) }
                 values.clear()
@@ -300,6 +394,7 @@ class BrowserViewModel(
 
     companion object {
         private const val TAG = "nico:Browser"
+        private const val MAX_PREVIEW_SIDE = 3000
 
         private fun String.isJpeg() =
             lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") }

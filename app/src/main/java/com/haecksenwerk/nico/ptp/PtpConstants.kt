@@ -85,6 +85,10 @@ object PtpConstants {
 
     // Event codes
     const val EVENT_DEVICE_PROP_CHANGED = 0x4006  // param1 = property code that changed
+    // Delivered through Nikon GetEvent like the above (libgphoto2 waits for ObjectAdded the same
+    // way after a capture); param1 = object handle. Removed fires when deleted on the body.
+    const val EVENT_OBJECT_ADDED = 0x4002
+    const val EVENT_OBJECT_REMOVED = 0x4003
 
     // USB Still Image interface identifiers (class 0x06 / sub 0x01 / proto 0x01)
     const val USB_CLASS_STILL_IMAGE = 0x06

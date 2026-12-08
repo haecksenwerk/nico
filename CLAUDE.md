@@ -166,6 +166,13 @@ M/S. Dial-bound properties (shutter, mode) are only settable in PC-control mode 
 - Browser thumbnails go through a custom Coil 3 `Fetcher` (`PtpThumbFetcher`) keyed by PTP object
   handle; raw JPEG bytes are cached byte-bounded in `CameraRepository.thumbCache` so a Coil eviction
   does not cost another USB round-trip.
+- The browser lists the card once per connection. After that it follows `ObjectAdded` /
+  `ObjectRemoved` (0x4002/0x4003) from the GetEvent poll via `CameraRepository.objectEvents`,
+  so a capture never triggers a full re-listing. The card is read-only by design: no deletion.
+- Videos (by file extension, see `PtpObjectInfo.isVideo`) are shown with a badge only: no
+  preview, not selectable for saving.
+- Camera error responses raise `PtpResponseException`; only other `PtpException`s (transport
+  failures) may trigger `recoverSession()`.
 - Downloads land in `MediaStore` `Pictures/nico` (API 29+) or the legacy public Pictures dir below.
 - Theming: `NicoTheme` composes mode (light/dark/system) × colour source (bundled scheme / Material
   You dynamic / custom seed) × optional true-black, all persisted in `SettingsDataStore`.

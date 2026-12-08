@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -79,7 +78,6 @@ import com.haecksenwerk.nico.ui.components.ShutterButton
 import com.haecksenwerk.nico.ui.components.TileGap
 import com.haecksenwerk.nico.ui.components.TileRow
 import com.haecksenwerk.nico.ui.theme.AccentYellow
-import com.haecksenwerk.nico.ui.theme.ColorGreen
 import com.haecksenwerk.nico.ui.theme.ColorRed
 
 // Accent palette lives in ui/theme/Color.kt; surface and text colours are resolved from
@@ -300,38 +298,12 @@ private fun StatusBar(
     state: ConnectionState,
     battery: Int,
 ) {
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val (label, dot) = when (state) {
-        ConnectionState.IDLE -> "No camera" to secondary
-        ConnectionState.DETECTING -> "Detecting…" to secondary
-        ConnectionState.CONNECTING -> "Connecting…" to AccentYellow
-        ConnectionState.USB_CONNECTED -> "Connected" to AccentYellow
-        ConnectionState.READY -> "Active" to ColorGreen
-        ConnectionState.CAPTURING -> "Capturing…" to AccentYellow
-        ConnectionState.ERROR -> "Error" to ColorRed
-    }
-
+    // Connection progress is shown by IdlePanel until the camera is ready, so the bar only
+    // carries the app name and, once connected, the battery level.
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterStart,
     ) {
-        // Left: connection state dot + label
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 2.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dot)
-                    .padding(top = 2.dp),
-            )
-            Text(label, color = dot, fontSize = 13.sp,
-                fontWeight = FontWeight.Medium)
-        }
-
         // Centre: app name, always visible
         Text(
             text = "N I C O",
@@ -552,20 +524,13 @@ private fun LiveViewArea(
         }
     }
     Column(modifier = modifier) {
-        // Header: LIVE VIEW label left · camera name centred · visibility button right
+        // Header: camera name centred · peaking + live-view toggles right
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 6.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text(
-                text = "LIVE VIEW",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp,
-            )
             if (cameraName.isNotEmpty()) {
                 Text(
                     text = cameraName,

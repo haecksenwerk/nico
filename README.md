@@ -80,8 +80,8 @@ Grab the latest signed APK directly from the [Releases](https://github.com/haeck
    > **The focus wheel only works as an override while the camera is in an AF mode** (AF-S / AF-C / AF-F). If you switch the **camera to MF**, the camera accepts focus changes **only through the lens focus ring**
 7. **Focus peaking** by tapping the **PEAK** badge above the live view to outline the areas that are in focus. The sensitivity (Low / Medium / High) and overlay colour (red / yellow / blue / white) can be adjusted in Settings.
 8. **Capture** a photo with the shutter button. Use the timer selector to add a delay before release.
-9. **Browse** pictures on the camera card in the browser tab. Tap a picture to preview it.
-10. **Download** pictures from the browser - saved to the **Pictures** folder on your phone and visible in the **NICO** album in Google Photos.
+9. **Browse** pictures on the camera card in the browser tab. New shots appear automatically; pull down to refresh the list. Tap a picture to preview it and swipe to move between pictures. Videos are marked and cannot be previewed.
+10. **Download** pictures from the browser (long-press to select) or with the save button in the preview - saved to the **Pictures** folder on your phone and visible in the **NICO** album in Google Photos. The camera card is never modified.
 
 ---
 

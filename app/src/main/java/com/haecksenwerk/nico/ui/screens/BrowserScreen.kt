@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,7 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,9 +40,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -56,6 +63,7 @@ import coil3.compose.AsyncImage
 import com.haecksenwerk.nico.browser.BrowserUiState
 import com.haecksenwerk.nico.browser.BrowserViewModel
 import com.haecksenwerk.nico.browser.PtpThumbKey
+import com.haecksenwerk.nico.browser.isVideo
 import com.haecksenwerk.nico.ptp.PtpConstants
 import com.haecksenwerk.nico.ptp.PtpObjectInfo
 
@@ -72,7 +80,17 @@ fun BrowserScreen(
     val selected by viewModel.selectedHandles.collectAsState()
     val downloadProgress by viewModel.downloadProgress.collectAsState()
     val downloadedFilenames by viewModel.downloadedFilenames.collectAsState()
+    val refreshing by viewModel.refreshing.collectAsState()
+    val message by viewModel.message.collectAsState()
     val readyItems = (uiState as? BrowserUiState.Ready)?.items ?: emptyList()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.messageShown()
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -86,7 +104,7 @@ fun BrowserScreen(
                 windowInsets = WindowInsets(0),
                 actions = {
                     if (uiState is BrowserUiState.Ready && readyItems.isNotEmpty()) {
-                        val selectableCount = readyItems.count { it.filename !in downloadedFilenames }
+                        val selectableCount = readyItems.count { !it.isVideo && it.filename !in downloadedFilenames }
                         val allSelected = selectableCount > 0 && selected.size == selectableCount
                         IconButton(onClick = { viewModel.toggleSelectAll(readyItems) }) {
                             Icon(
@@ -95,14 +113,10 @@ fun BrowserScreen(
                             )
                         }
                     }
-                    if (uiState is BrowserUiState.Ready || uiState is BrowserUiState.Empty) {
-                        IconButton(onClick = viewModel::refresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                        }
-                    }
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (selected.isNotEmpty() && downloadProgress == null) {
                 ExtendedFloatingActionButton(
@@ -113,7 +127,10 @@ fun BrowserScreen(
             }
         },
     ) { innerPadding ->
-        Box(
+        // Pull-to-refresh keeps the grid on screen while the card is re-listed.
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = viewModel::refresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -133,7 +150,6 @@ fun BrowserScreen(
                 is BrowserUiState.Empty -> EmptyPlaceholder(
                     icon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     text = "No images on camera",
-                    subtitle = state.detail.ifEmpty { null },
                 )
                 is BrowserUiState.Error -> EmptyPlaceholder(
                     icon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.error) },
@@ -146,11 +162,13 @@ fun BrowserScreen(
                     showFormatBadges = showFormatBadges,
                     thumbnailsPerRow = thumbnailsPerRow,
                     downloadedFilenames = downloadedFilenames,
-                    onTap = { handle ->
-                        if (selected.isNotEmpty()) viewModel.toggleSelection(handle)
-                        else onOpenDetail(handle)
+                    onTap = { info ->
+                        when {
+                            selected.isNotEmpty() -> viewModel.toggleSelection(info)
+                            !info.isVideo -> onOpenDetail(info.handle)
+                        }
                     },
-                    onLongPress = { handle -> viewModel.toggleSelection(handle) },
+                    onLongPress = { info -> viewModel.toggleSelection(info) },
                 )
             }
 
@@ -174,10 +192,13 @@ fun BrowserScreen(
 private fun EmptyPlaceholder(
     icon: @Composable () -> Unit,
     text: String,
-    subtitle: String? = null,
 ) {
+    // Scrollable (though it never overflows) so a pull-to-refresh can start here too, e.g. to
+    // retry after an error or re-check an empty card.
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -189,15 +210,6 @@ private fun EmptyPlaceholder(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 12.dp, start = 32.dp, end = 32.dp),
         )
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 4.dp, start = 32.dp, end = 32.dp),
-            )
-        }
     }
 }
 
@@ -210,8 +222,8 @@ private fun PhotoGrid(
     showFormatBadges: Boolean,
     thumbnailsPerRow: Int,
     downloadedFilenames: Set<String>,
-    onTap: (Long) -> Unit,
-    onLongPress: (Long) -> Unit,
+    onTap: (PtpObjectInfo) -> Unit,
+    onLongPress: (PtpObjectInfo) -> Unit,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(thumbnailsPerRow),
@@ -228,14 +240,8 @@ private fun PhotoGrid(
                     .clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .combinedClickable(
-                        onClick = {
-                            val downloaded = info.filename in downloadedFilenames
-                            if (downloaded && selectedHandles.isNotEmpty()) Unit
-                            else onTap(info.handle)
-                        },
-                        onLongClick = {
-                            if (info.filename !in downloadedFilenames) onLongPress(info.handle)
-                        },
+                        onClick = { onTap(info) },
+                        onLongClick = { onLongPress(info) },
                     ),
             ) {
                 AsyncImage(
@@ -249,7 +255,9 @@ private fun PhotoGrid(
                 // Format badge — mirrors the selection overlay structure exactly.
                 // The Nikon Z fc reports all image files as 0x3000 (Undefined), so
                 // we derive the label from the filename extension as primary source.
-                if (showFormatBadges) {
+                if (info.isVideo) {
+                    VideoBadge()
+                } else if (showFormatBadges) {
                     val formatLabel = when (info.objectFormat) {
                         PtpConstants.OBJ_FORMAT_JPEG -> "JPEG"
                         PtpConstants.OBJ_FORMAT_NEF -> "RAW"
@@ -336,6 +344,44 @@ private fun PhotoGrid(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Centred play symbol plus a "VIDEO" label: videos are listed but cannot be opened or saved. */
+@Composable
+private fun VideoBadge() {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(32.dp)
+                .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+        ) {
+            Icon(
+                Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 2.dp, top = 10.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color.Black.copy(alpha = 0.40f))
+                .padding(horizontal = 4.dp)
+                .heightIn(max = 13.dp),
+        ) {
+            Text(
+                text = "VIDEO",
+                color = Color.White,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 13.sp,
+            )
         }
     }
 }

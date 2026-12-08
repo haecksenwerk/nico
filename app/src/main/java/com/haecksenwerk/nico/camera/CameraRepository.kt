@@ -5,6 +5,7 @@ import android.hardware.usb.UsbManager
 import com.haecksenwerk.nico.ptp.PtpConstants
 import com.haecksenwerk.nico.ptp.PtpException
 import com.haecksenwerk.nico.ptp.PtpObjectInfo
+import com.haecksenwerk.nico.ptp.PtpResponseException
 import com.haecksenwerk.nico.ptp.PtpSession
 import com.haecksenwerk.nico.ptp.PtpTransport
 import java.io.OutputStream
@@ -14,7 +15,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +35,13 @@ enum class ConnectionState { IDLE, DETECTING, CONNECTING, USB_CONNECTED, READY, 
 
 /** Outcome of a manual-focus drive: the lens moved, hit the near/far end, or didn't move. */
 enum class MfDriveResult { MOVED, LIMIT_REACHED, NO_MOVE }
+
+/** A file appeared on or disappeared from the camera's card (new shot, deleted on the body). */
+sealed interface ObjectEvent {
+    val handle: Long
+    data class Added(override val handle: Long) : ObjectEvent
+    data class Removed(override val handle: Long) : ObjectEvent
+}
 
 /** PTP data type and enumerated allowed values for a device property. */
 data class PropDescResult(val dataType: Int, val values: List<Long>)
@@ -84,6 +95,9 @@ class CameraRepository(private val usbManager: UsbManager) {
 
     private val _propEnums = MutableStateFlow<Map<Int, PropDescResult>>(emptyMap())
     val propEnums: StateFlow<Map<Int, PropDescResult>> = _propEnums.asStateFlow()
+
+    private val _objectEvents = MutableSharedFlow<ObjectEvent>(extraBufferCapacity = 32)
+    val objectEvents: SharedFlow<ObjectEvent> = _objectEvents.asSharedFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -556,8 +570,17 @@ class CameraRepository(private val usbManager: UsbManager) {
             }
 
             for ((code, param) in events) {
-                if (code == PtpConstants.EVENT_DEVICE_PROP_CHANGED) {
-                    refreshSingleProperty(param)
+                val handle = param.toLong() and 0xFFFFFFFFL
+                when (code) {
+                    PtpConstants.EVENT_DEVICE_PROP_CHANGED -> refreshSingleProperty(param)
+                    PtpConstants.EVENT_OBJECT_ADDED -> {
+                        thumbCache.remove(handle)   // handles can be reused after a deletion
+                        _objectEvents.tryEmit(ObjectEvent.Added(handle))
+                    }
+                    PtpConstants.EVENT_OBJECT_REMOVED -> {
+                        thumbCache.remove(handle)
+                        _objectEvents.tryEmit(ObjectEvent.Removed(handle))
+                    }
                 }
             }
         }
@@ -610,8 +633,19 @@ class CameraRepository(private val usbManager: UsbManager) {
         return try {
             ptpMutex.withLock { s.listImages() }
         } catch (e: Exception) {
-            if (e is PtpException) recoverSession()
+            if (e.isTransportFailure()) recoverSession()
             throw e
+        }
+    }
+
+    /** Null if the object is gone again or the camera cannot describe it. */
+    suspend fun getObjectInfo(handle: Long): PtpObjectInfo? {
+        val s = session ?: return null
+        return try {
+            ptpMutex.withLock { s.getObjectInfo(handle) }
+        } catch (e: Exception) {
+            if (e.isTransportFailure()) recoverSession()
+            null
         }
     }
 
@@ -624,7 +658,7 @@ class CameraRepository(private val usbManager: UsbManager) {
             thumbCache.put(handle, bytes)
             bytes
         } catch (e: Exception) {
-            if (e is PtpException) recoverSession()
+            if (e.isTransportFailure()) recoverSession()
             null
         }
     }
@@ -634,7 +668,7 @@ class CameraRepository(private val usbManager: UsbManager) {
         return try {
             ptpMutex.withLock { s.getPartialObject(handle, offset, maxBytes) }
         } catch (e: Exception) {
-            if (e is PtpException) recoverSession()
+            if (e.isTransportFailure()) recoverSession()
             null
         }
     }
@@ -666,6 +700,10 @@ class CameraRepository(private val usbManager: UsbManager) {
     }
 
     // ── Internal ──────────────────────────────────────────────────────────────
+
+    // Only a broken exchange (no/short/garbled reply) desyncs the endpoint; an error response
+    // from the camera leaves the session perfectly usable.
+    private fun Exception.isTransportFailure() = this is PtpException && this !is PtpResponseException
 
     private suspend fun <T> tryGet(default: T, block: suspend () -> T): T =
         try { block() } catch (_: Exception) { default }

@@ -24,7 +24,13 @@ data class PtpDataResponse(
     override fun hashCode() = 31 * payload.contentHashCode() + response.hashCode()
 }
 
-class PtpException(message: String) : Exception(message)
+open class PtpException(message: String) : Exception(message)
+
+/**
+ * The camera answered, but with a non-OK response code (e.g. no thumbnail for this object).
+ * The transport is still in sync, so this must not trigger a session recovery.
+ */
+class PtpResponseException(val code: Int, message: String) : PtpException(message)
 
 /**
  * One live-view frame: the JPEG plus the size of the coordinate system that ChangeAfArea (0x9205)
@@ -239,7 +245,7 @@ class PtpSession(private val transport: PtpTransport) {
 
     fun requireOk(resp: PtpResponse, opName: String) {
         if (resp.code != PtpConstants.RC_OK)
-            throw PtpException("$opName → 0x${resp.code.toString(16)}")
+            throw PtpResponseException(resp.code, "$opName → 0x${resp.code.toString(16)}")
     }
 
     // ── Standard operations ───────────────────────────────────────────────────
@@ -601,6 +607,13 @@ class PtpSession(private val transport: PtpTransport) {
                 out += info
             }
         }
+    }
+
+    /** GetObjectInfo for a single handle, e.g. one announced by an ObjectAdded event. */
+    suspend fun getObjectInfo(handle: Long): PtpObjectInfo {
+        val dr = sendCommandReadData(PtpConstants.OP_GET_OBJECT_INFO, listOf(handle))
+        requireOk(dr.response, "GetObjectInfo($handle)")
+        return parseObjectInfo(handle, dr.payload)
     }
 
     private fun parseObjectInfo(handle: Long, payload: ByteArray): PtpObjectInfo {
