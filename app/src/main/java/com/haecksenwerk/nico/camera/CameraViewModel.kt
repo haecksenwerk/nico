@@ -44,6 +44,7 @@ data class CameraUiState(
     val connectionState: ConnectionState = ConnectionState.IDLE,
     val cameraName: String = "",
     val batteryLevel: Int = 0,
+    val batterySegments: Int = 3,   // bars in the battery icon, matching the body's own display
     val exposureModeDisplay: String = "--",
     val fNumberDisplay: String = "--",
     val shutterDisplay: String = "--",
@@ -138,6 +139,7 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
             connectionState = state,
             cameraName = name,
             batteryLevel = props.batteryLevel,
+            batterySegments = batterySegmentsFor(name),
             exposureModeDisplay = formatExposureMode(props.exposureProgramMode),
             fNumberDisplay = formatFNumber(props.fNumber),
             shutterDisplay = formatNikonShutter(props.nikonExposureTime),
@@ -328,6 +330,16 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
         }
     }
 
+    // The level itself is a 1–100 % value on every body (0x5001); only the icon differs.
+    // Bodies running on EN-EL15/15a/15b/15c show five bars, those with smaller batteries
+    // (EN-EL25 in Z fc / Z50 / Z30, EN-EL18 in Z9) three.
+    private fun batterySegmentsFor(cameraName: String): Int {
+        // PTP model strings are inconsistent ("Z fc", "Z5_2"), so compare letters and digits
+        // only: "NIKON Z5_2" → "Z52", "Z 6II" → "Z6II".
+        val model = cameraName.uppercase().removePrefix("NIKON").filter { it.isLetterOrDigit() }
+        return if (model in EN_EL15_BODIES) 5 else 3
+    }
+
     private fun formatIso(iso: Long): String =
         if (iso == 0L) "--" else "$iso"
 
@@ -403,6 +415,18 @@ class CameraViewModel(private val repository: CameraRepository) : ViewModel() {
             propCode = propCode,
             displayValues = desc.values.map(formatter),
             currentIndex = idx,
+        )
+    }
+
+    private companion object {
+        // Normalised model names of EN-EL15-family bodies, with both the "_2" style the Z5 II
+        // reports and the "II" style used in marketing names. Zf matches exactly ("ZFC" ≠ "ZF").
+        val EN_EL15_BODIES = setOf(
+            "Z5", "Z52", "Z5II",
+            "Z6", "Z62", "Z6II", "Z63", "Z6III",
+            "Z7", "Z72", "Z7II",
+            "Z8",
+            "ZF",
         )
     }
 

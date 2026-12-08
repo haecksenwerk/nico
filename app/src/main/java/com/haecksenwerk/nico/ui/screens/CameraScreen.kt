@@ -154,6 +154,7 @@ fun CameraScreen(
             StatusBar(
                 state = uiState.connectionState,
                 battery = uiState.batteryLevel,
+                batterySegments = uiState.batterySegments,
             )
 
             Spacer(Modifier.height(36.dp))
@@ -297,6 +298,7 @@ fun CameraScreen(
 private fun StatusBar(
     state: ConnectionState,
     battery: Int,
+    batterySegments: Int,
 ) {
     // Connection progress is shown by IdlePanel until the camera is ready, so the bar only
     // carries the app name and, once connected, the battery level.
@@ -318,6 +320,7 @@ private fun StatusBar(
         if (state == ConnectionState.READY || state == ConnectionState.CAPTURING) {
             BatteryIcon(
                 level = battery,
+                segments = batterySegments,
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
@@ -325,20 +328,18 @@ private fun StatusBar(
 }
 
 @Composable
-private fun BatteryIcon(level: Int, modifier: Modifier = Modifier) {
-    val filledSegments = when {
-        level >= 67 -> 3
-        level >= 34 -> 2
-        level >= 10 -> 1
-        else -> 0
-    }
+private fun BatteryIcon(level: Int, segments: Int, modifier: Modifier = Modifier) {
+    // Each bar covers 100/segments %, rounded up (3 bars: 10–33 → 1, 34–66 → 2, 67+ → 3);
+    // below 10 % the icon is empty.
+    val filledSegments = if (level < 10) 0 else ((level * segments + 99) / 100).coerceAtMost(segments)
     val tint = when {
         level < 15 -> ColorRed
         level < 30 -> AccentYellow
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Canvas(modifier = modifier.size(28.dp, 12.dp)) {
+    // The body grows with the bar count so five bars keep a readable width (3 → 28 dp, 5 → 36 dp).
+    Canvas(modifier = modifier.size((16 + 4 * segments).dp, 12.dp)) {
         val stroke = 1.5f.dp.toPx()
         val nubW = 3.dp.toPx()
         val nubH = size.height * 0.45f
@@ -371,22 +372,23 @@ private fun BatteryIcon(level: Int, modifier: Modifier = Modifier) {
 
             // W  = the equal reference width (outer wide-end = middle = inner wide-end)
             // Outer segments use baseW at their narrow end; corner fill brings them up to W.
-            //   W      = (innerW − 2·gap + slant) / 3
-            //   baseW  = W − slant
-            // Verify: baseW + gap + W + gap + W = baseW + 2W + 2·gap
-            //       = (W−slant) + 2W + 2·gap = 3W − slant + 2·gap = innerW  ✓
-            val w     = (innerW - 2f * gap + slant) / 3f
+            //   innerW = 2·baseW + (n−2)·W + (n−1)·gap + slant,  baseW = W − slant
+            //   ⇒ W    = (innerW − (n−1)·gap + slant) / n
+            val n     = segments
+            val w     = (innerW - (n - 1) * gap + slant) / n
             val baseW = w - slant
 
             // Segment start positions (non-uniform because outer segs are narrower)
-            val p1 = gap + baseW + gap
-            val p2 = p1 + w + gap
+            val bars = (0 until n).map { i ->
+                val start = if (i == 0) gap else gap + baseW + gap + (i - 1) * (w + gap)
+                start to (if (i == 0 || i == n - 1) baseW else w)
+            }
 
             clipRect(gap, gap, innerR, innerB) {
-                listOf(gap to baseW, p1 to w, p2 to baseW).forEachIndexed { i, (bx, bw) ->
+                bars.forEachIndexed { i, (bx, bw) ->
                     val path = Path().apply {
                         moveTo(bx,                                  innerB)
-                        lineTo(if (i == 2) innerR else bx + bw,    innerB)
+                        lineTo(if (i == n - 1) innerR else bx + bw, innerB)
                         lineTo(bx + bw + slant,                    gap)
                         lineTo(if (i == 0) bx else bx + slant,     gap)
                         close()
